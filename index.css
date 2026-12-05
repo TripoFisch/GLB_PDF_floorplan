@@ -2374,3 +2374,34 @@ kbd {
   gap: var(--space-2);
   margin-top: var(--space-1);
 }
+
+
+/* --- Utilities (Electrical / Plumbing) Popover & Canvas Markers --- */
+.utilities-menu-wrap {
+  position: relative;
+}
+.utilities-popover {
+  min-width: 170px;
+}
+.btn-utility-tool {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+.btn-utility-tool.active {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #fff;
+}
+.symbol-mep-shape,
+.symbol-mep-line {
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.symbol-mep-label {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}

@@ -14,7 +14,7 @@ import {
   pointInBox,
   segmentIntersectsBox,
 } from './utils/geometry.js';
-import { getDefaultSymbolWidth } from './utils/symbol-geometry.js';
+import { ALLOWED_SYMBOL_KINDS, MEP_SYMBOL_KINDS, getDefaultSymbolWidth, getSymbolMeta } from './utils/symbol-geometry.js';
 import { isTypingInInput } from './ui/shortcuts-overlay.js';
 import { PlanDocument } from './editor/plan-document.js';
 import { SvgRenderer } from './editor/svg-renderer.js';
@@ -312,11 +312,14 @@ export class FloorPlanEditor {
     const sym = this.doc.selectedItem.data;
     const hasW = updates.width !== undefined;
     const hasL = updates.length !== undefined && sym.kind === 'stairs';
-    if (!hasW && !hasL) return false;
+    const hasNote = updates.note !== undefined;
+    if (!hasW && !hasL && !hasNote) return false;
 
+    const isMep = MEP_SYMBOL_KINDS.has(sym.kind);
+    const minW = isMep ? 0.15 : 0.3;
     const width = hasW ? Number(updates.width) : sym.width;
     const length = hasL ? Number(updates.length) : sym.length;
-    if (hasW && !(width >= 0.3 && width <= 5.0)) return false;
+    if (hasW && !(width >= minW && width <= 5.0)) return false;
     if (hasL && !(length >= 0.6 && length <= 12.0)) return false;
 
     this.doc.pushUndo({ symbols: true });
@@ -324,6 +327,11 @@ export class FloorPlanEditor {
     if (!liveSym) return false;
     if (hasW) liveSym.width = width;
     if (hasL) liveSym.length = length;
+    if (hasNote) {
+      const trimmed = String(updates.note || '').trim();
+      if (trimmed) liveSym.note = trimmed;
+      else delete liveSym.note;
+    }
     this._setSingleSelection({ type: 'symbol', data: liveSym });
     this.render({ symbols: true });
     this._emitHistory();
@@ -798,17 +806,12 @@ export class FloorPlanEditor {
         return;
       }
 
-      // Door / Window / Archway / Stairs Symbol Placement
-      if (
-        this.currentTool === 'door' ||
-        this.currentTool === 'window' ||
-        this.currentTool === 'archway' ||
-        this.currentTool === 'stairs'
-      ) {
+      // Architectural & MEP Utility Symbol Placement
+      if (ALLOWED_SYMBOL_KINDS.has(this.currentTool)) {
         const rawPt = pointer(event, this.mainGroup.node());
+        const meta = getSymbolMeta(this.currentTool);
         const hit = projectPointToNearestWall(rawPt, this.doc.getVisibleWalls(), 0.55);
-        const isStairs = this.currentTool === 'stairs';
-        const pos = (!isStairs && hit) ? hit.point : rawPt;
+        const pos = (meta.wallSnapped && hit) ? hit.point : rawPt;
         const angle = hit ? hit.angle : 0;
 
         this.doc.pushUndo({ symbols: true });
@@ -821,7 +824,7 @@ export class FloorPlanEditor {
           width: getDefaultSymbolWidth(this.currentTool),
           swing: 1,
         };
-        if (isStairs) sym.length = 2.8;
+        if (this.currentTool === 'stairs') sym.length = 2.8;
         this.doc.symbols.push(sym);
         this.doc.invalidateCache();
         this._setSingleSelection({ type: 'symbol', data: sym });
@@ -904,16 +907,11 @@ export class FloorPlanEditor {
         return;
       }
 
-      if (
-        this.currentTool === 'door' ||
-        this.currentTool === 'window' ||
-        this.currentTool === 'archway' ||
-        this.currentTool === 'stairs'
-      ) {
+      if (ALLOWED_SYMBOL_KINDS.has(this.currentTool)) {
         this.renderer.clearInteraction();
+        const meta = getSymbolMeta(this.currentTool);
         const hit = projectPointToNearestWall(rawPt, this.doc.getVisibleWalls(), 0.55);
-        const isStairs = this.currentTool === 'stairs';
-        const pos = (!isStairs && hit) ? hit.point : rawPt;
+        const pos = (meta.wallSnapped && hit) ? hit.point : rawPt;
         const angle = hit ? hit.angle : 0;
         this.renderer.drawSymbolShape(
           this.renderer.interactionLayer,
@@ -922,7 +920,7 @@ export class FloorPlanEditor {
             pos,
             angle,
             width: getDefaultSymbolWidth(this.currentTool),
-            length: isStairs ? 2.8 : undefined,
+            length: this.currentTool === 'stairs' ? 2.8 : undefined,
             swing: 1,
           },
           true
@@ -1109,7 +1107,7 @@ export class FloorPlanEditor {
     this.doc.pushUndo({ symbols: true });
     const sym = this.doc.symbols.find((s) => s.id === symId);
     if (!sym) return false;
-    if (sym.kind === 'door') {
+    if (sym.kind === 'door' || MEP_SYMBOL_KINDS.has(sym.kind)) {
       sym.swing = sym.swing === -1 ? 1 : -1;
     } else {
       sym.angle = (sym.angle || 0) + Math.PI / 2;
@@ -1443,6 +1441,12 @@ export class FloorPlanEditor {
       window: 'crosshair',
       archway: 'crosshair',
       stairs: 'crosshair',
+      outlet: 'crosshair',
+      switch: 'crosshair',
+      panel: 'crosshair',
+      sink: 'crosshair',
+      toilet: 'crosshair',
+      shutoff: 'crosshair',
       measure: 'crosshair',
       calibrate: 'crosshair',
       erase: 'pointer',

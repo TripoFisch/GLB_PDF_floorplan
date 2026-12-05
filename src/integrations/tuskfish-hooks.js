@@ -1,30 +1,66 @@
 /**
- * TuskFish Integration & Estimation Hooks
- * Computes structured architectural takeoffs (floor area, perimeter, gross/net wall surface area,
- * door/window openings) from extracted floor plans and exposes clean pluggable hooks for
- * TuskFish quoting and future contractor-matching flows.
+ * Silent Multi-Trade Takeoff & Integration Hooks (no visible UI).
+ * Computes structured trade takeoffs from Bay Scallop floor plans—supporting both
+ * closed multi-room layouts and incomplete/open-wall homeowner sketches:
+ *   - Painting & Drywall (gross/net wall area, ceiling area, open-wall fallback)
+ *   - Trim & Carpentry (baseboard linear length minus openings, crown, door/window casing, stairs)
+ *   - Flooring (floor area, perimeter, room list)
+ *   - Electrical (outlets, switches, breaker panels, panel-to-fixture run distance estimates)
+ *   - Plumbing (sinks, toilets, water shutoffs, shutoff-to-fixture run distance estimates)
+ *   - Homeowner annotations (manual measurements, room notes, fixture notes)
  */
 import { resolveRoomLabels } from '../room-detector.js';
+import { distancePointToPoint, pointInPolygon } from '../utils/geometry.js';
 
-const DEFAULT_DOOR_AREA_M2 = 1.9;   // ~0.9m x 2.1m standard door opening
-const DEFAULT_WINDOW_AREA_M2 = 1.44; // ~1.2m x 1.2m standard window opening
-const DEFAULT_ARCHWAY_AREA_M2 = 2.5;
+const DEFAULT_DOOR_HEIGHT_M = 2.1;
+const DEFAULT_WINDOW_HEIGHT_M = 1.2;
+const DEFAULT_ARCHWAY_HEIGHT_M = 2.1;
+
+const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
 export const TUSKFISH_DEFAULT_CONFIG = {
   productName: 'TuskFish',
-  estimateUrl: 'https://tuskfish.us/',
-  storeUrl: 'https://tripofisch.com/store/tusk-fish/',
-  contractorMatchEnabled: true,
-  scopes: [
-    { id: 'interior-painting', label: 'Interior Painting' },
-    { id: 'flooring', label: 'Flooring & Trim' },
-    { id: 'drywall-remodel', label: 'Drywall / Remodel' },
-    { id: 'full-estimate', label: 'Full Room-by-Room Estimate' },
-  ],
+  estimateUrl: null,
+  storeUrl: null,
+  contractorMatchEnabled: false,
 };
 
+function findContainingRoomName(pos, labeledRooms) {
+  if (!Array.isArray(pos) || !Array.isArray(labeledRooms)) return 'Unassigned / Open Plan';
+  for (let i = 0; i < labeledRooms.length; i++) {
+    const room = labeledRooms[i];
+    if (room.polygon && pointInPolygon(pos, room.polygon)) {
+      return room.displayName || room.name || `Room ${i + 1}`;
+    }
+  }
+  return 'Unassigned / Open Plan';
+}
+
+function estimateNearestSourceRun(fixturePos, sources) {
+  if (!Array.isArray(fixturePos) || !Array.isArray(sources) || sources.length === 0) return null;
+  let best = null;
+  for (let i = 0; i < sources.length; i++) {
+    const src = sources[i];
+    const dx = Math.abs(fixturePos[0] - src.pos[0]);
+    const dy = Math.abs(fixturePos[1] - src.pos[1]);
+    const straight = Math.hypot(dx, dy);
+    const manhattan = dx + dy;
+    if (!best || manhattan < best.manhattanRunM) {
+      best = {
+        sourceId: src.id || null,
+        sourceLabel: src.note || src.defaultLabel,
+        sourceRoom: src.room,
+        straightLineM: r2(straight),
+        manhattanRunM: r2(manhattan),
+      };
+    }
+  }
+  return best;
+}
+
 /**
- * Computes a complete room, wall-area, and openings takeoff payload ready for TuskFish.
+ * Computes a complete multi-trade architectural, trim, electrical, and plumbing takeoff payload.
+ * Works cleanly for both finished multi-room plans and incomplete/partial wall sketches.
  * @param {{ projectName?: string, floors?: Array<Object>, units?: 'imperial'|'metric', metadata?: Object }} opts
  */
 export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], units = 'imperial', metadata = {} } = {}) {
@@ -32,35 +68,56 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
   let totalPerimeterM = 0;
   let totalGrossWallAreaM2 = 0;
   let totalOpeningDeductionM2 = 0;
+  let totalWallLengthM = 0;
+  let totalOpenWallAreaEstimateM2 = 0;
+  let totalWallSegments = 0;
+
   let doorCount = 0;
   let windowCount = 0;
   let archwayCount = 0;
   let stairsCount = 0;
+  let totalDoorArchWidthM = 0;
+  let totalCasingLinearM = 0;
+
+  let outletCount = 0;
+  let switchCount = 0;
+  let panelCount = 0;
+  let sinkCount = 0;
+  let toiletCount = 0;
+  let shutoffCount = 0;
+
   const roomTakeoffs = [];
+  const electricalPanels = [];
+  const electricalFixtures = [];
+  const plumbingShutoffs = [];
+  const plumbingFixtures = [];
+  const manualMeasurements = [];
+  const allTextNotes = [];
+  const allSymbolNotes = [];
 
   for (let fi = 0; fi < floors.length; fi++) {
     const floor = floors[fi];
+    const floorName = floor.name || `Floor ${fi + 1}`;
     const ceilingSpan = Math.max(
       2.0,
       Math.abs((floor.ceilingHeight ?? (floor.floorHeight ?? 0) + 2.74) - (floor.floorHeight ?? 0)) || 2.74
     );
+    const walls = floor.walls || floor.segments || [];
     const labeledRooms = resolveRoomLabels(floor.rooms || [], floor.textNotes || []);
 
-    for (const sym of floor.symbols || []) {
-      if (sym.kind === 'door') {
-        doorCount++;
-        totalOpeningDeductionM2 += (sym.width || 0.9) * 2.1 || DEFAULT_DOOR_AREA_M2;
-      } else if (sym.kind === 'window') {
-        windowCount++;
-        totalOpeningDeductionM2 += (sym.width || 1.2) * 1.2 || DEFAULT_WINDOW_AREA_M2;
-      } else if (sym.kind === 'archway') {
-        archwayCount++;
-        totalOpeningDeductionM2 += (sym.width || 1.2) * 2.1 || DEFAULT_ARCHWAY_AREA_M2;
-      } else if (sym.kind === 'stairs') {
-        stairsCount++;
+    // Measure raw wall length even when house is incomplete / has no closed rooms
+    let floorWallLengthM = 0;
+    for (let wi = 0; wi < walls.length; wi++) {
+      const seg = walls[wi];
+      if (seg && seg[0] && seg[1]) {
+        floorWallLengthM += distancePointToPoint(seg[0], seg[1]);
       }
     }
+    totalWallSegments += walls.length;
+    totalWallLengthM += floorWallLengthM;
+    totalOpenWallAreaEstimateM2 += floorWallLengthM * ceilingSpan;
 
+    // Collect rooms
     for (const room of labeledRooms) {
       const areaM2 = Number(room.area) || 0;
       const perimM = Number(room.perimeter) || 0;
@@ -71,18 +128,159 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
       totalGrossWallAreaM2 += grossWallM2;
 
       roomTakeoffs.push({
-        floorName: floor.name || `Floor ${fi + 1}`,
+        floorName,
         name: room.displayName || room.name || 'Room',
         type: room.type || 'room',
-        floorAreaM2: Math.round(areaM2 * 100) / 100,
-        perimeterM: Math.round(perimM * 100) / 100,
-        ceilingHeightM: Math.round(ceilingSpan * 100) / 100,
-        grossWallAreaM2: Math.round(grossWallM2 * 100) / 100,
+        floorAreaM2: r2(areaM2),
+        perimeterM: r2(perimM),
+        ceilingHeightM: r2(ceilingSpan),
+        grossWallAreaM2: r2(grossWallM2),
       });
+    }
+
+    // First pass on floor symbols: locate electrical panels & water shutoffs for run-distance math
+    const floorPanels = [];
+    const floorShutoffs = [];
+    const symbols = floor.symbols || [];
+    for (const sym of symbols) {
+      const roomName = findContainingRoomName(sym.pos, labeledRooms);
+      if (sym.note && String(sym.note).trim()) {
+        allSymbolNotes.push({
+          floorName,
+          room: roomName,
+          kind: sym.kind,
+          note: String(sym.note).trim(),
+        });
+      }
+
+      if (sym.kind === 'panel') {
+        panelCount++;
+        const entry = {
+          id: sym.id || null,
+          floorName,
+          room: roomName,
+          pos: [r2(sym.pos[0]), r2(sym.pos[1])],
+          note: sym.note || '',
+          defaultLabel: 'Breaker Panel',
+        };
+        floorPanels.push(entry);
+        electricalPanels.push({
+          id: entry.id,
+          floorName,
+          room: roomName,
+          pos: entry.pos,
+          note: entry.note,
+        });
+      } else if (sym.kind === 'shutoff') {
+        shutoffCount++;
+        const entry = {
+          id: sym.id || null,
+          floorName,
+          room: roomName,
+          pos: [r2(sym.pos[0]), r2(sym.pos[1])],
+          note: sym.note || '',
+          defaultLabel: 'Water Shutoff',
+        };
+        floorShutoffs.push(entry);
+        plumbingShutoffs.push({
+          id: entry.id,
+          floorName,
+          room: roomName,
+          pos: entry.pos,
+          note: entry.note,
+        });
+      }
+    }
+
+    // Second pass on floor symbols: count openings, trim, and MEP fixtures + routing distances
+    for (const sym of symbols) {
+      const roomName = findContainingRoomName(sym.pos, labeledRooms);
+
+      if (sym.kind === 'door') {
+        const w = sym.width || 0.9;
+        doorCount++;
+        totalDoorArchWidthM += w;
+        totalOpeningDeductionM2 += w * DEFAULT_DOOR_HEIGHT_M;
+        totalCasingLinearM += (DEFAULT_DOOR_HEIGHT_M * 2 + w) * 2; // both sides of door casing
+      } else if (sym.kind === 'window') {
+        const w = sym.width || 1.2;
+        windowCount++;
+        totalOpeningDeductionM2 += w * DEFAULT_WINDOW_HEIGHT_M;
+        totalCasingLinearM += (w + DEFAULT_WINDOW_HEIGHT_M) * 2; // interior window casing
+      } else if (sym.kind === 'archway') {
+        const w = sym.width || 1.2;
+        archwayCount++;
+        totalDoorArchWidthM += w;
+        totalOpeningDeductionM2 += w * DEFAULT_ARCHWAY_HEIGHT_M;
+        totalCasingLinearM += (DEFAULT_ARCHWAY_HEIGHT_M * 2 + w) * 2;
+      } else if (sym.kind === 'stairs') {
+        stairsCount++;
+      } else if (sym.kind === 'outlet' || sym.kind === 'switch') {
+        if (sym.kind === 'outlet') outletCount++;
+        else switchCount++;
+        electricalFixtures.push({
+          id: sym.id || null,
+          kind: sym.kind,
+          floorName,
+          room: roomName,
+          pos: [r2(sym.pos[0]), r2(sym.pos[1])],
+          note: sym.note || '',
+          nearestPanelRun: estimateNearestSourceRun(sym.pos, floorPanels),
+        });
+      } else if (sym.kind === 'sink' || sym.kind === 'toilet') {
+        if (sym.kind === 'sink') sinkCount++;
+        else toiletCount++;
+        plumbingFixtures.push({
+          id: sym.id || null,
+          kind: sym.kind,
+          floorName,
+          room: roomName,
+          pos: [r2(sym.pos[0]), r2(sym.pos[1])],
+          note: sym.note || '',
+          nearestShutoffRun: estimateNearestSourceRun(sym.pos, floorShutoffs),
+        });
+      }
+    }
+
+    // Capture homeowner manual ruler measurements & sticky notes
+    for (const m of floor.measurements || []) {
+      if (m?.p1 && m?.p2) {
+        manualMeasurements.push({
+          floorName,
+          lengthM: r2(distancePointToPoint(m.p1, m.p2)),
+          label: m.text || '',
+        });
+      }
+    }
+    for (const n of floor.textNotes || []) {
+      if (n?.text && String(n.text).trim()) {
+        allTextNotes.push({
+          floorName,
+          room: findContainingRoomName(n.pos, labeledRooms),
+          text: String(n.text).trim(),
+        });
+      }
     }
   }
 
-  const netWallAreaM2 = Math.max(0, totalGrossWallAreaM2 - totalOpeningDeductionM2);
+  // Fallback to open-wall surface estimate when homeowner uploaded/sketched an incomplete house
+  const effectiveGrossWallAreaM2 = totalGrossWallAreaM2 > 0 ? totalGrossWallAreaM2 : totalOpenWallAreaEstimateM2;
+  const netWallAreaM2 = Math.max(0, effectiveGrossWallAreaM2 - totalOpeningDeductionM2);
+  const effectiveBaseboardSourceM = totalPerimeterM > 0 ? totalPerimeterM : totalWallLengthM;
+  const baseboardLinearM = Math.max(0, effectiveBaseboardSourceM - totalDoorArchWidthM);
+
+  const hasClosedRooms = roomTakeoffs.length > 0;
+  const isIncompletePlan = !hasClosedRooms && (totalWallSegments > 0 || electricalFixtures.length > 0 || plumbingFixtures.length > 0 || manualMeasurements.length > 0);
+
+  // Flag trade opportunities automatically based on geometry & markers present
+  const detectedTrades = [];
+  if (effectiveGrossWallAreaM2 > 0) detectedTrades.push('painting', 'drywall');
+  if (baseboardLinearM > 0 || doorCount > 0 || windowCount > 0 || archwayCount > 0 || stairsCount > 0) {
+    detectedTrades.push('trim-carpentry');
+  }
+  if (totalFloorAreaM2 > 0) detectedTrades.push('flooring');
+  if (outletCount > 0 || switchCount > 0 || panelCount > 0) detectedTrades.push('electrical');
+  if (sinkCount > 0 || toiletCount > 0 || shutoffCount > 0) detectedTrades.push('plumbing');
 
   return {
     schema: 'tuskfish-takeoff-v1',
@@ -90,13 +288,71 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
     units,
     floorCount: floors.length,
     roomCount: roomTakeoffs.length,
+    completeness: {
+      hasClosedRooms,
+      isIncompletePlan,
+      wallSegmentCount: totalWallSegments,
+      totalWallLengthM: r2(totalWallLengthM),
+    },
+    detectedTrades,
     totals: {
-      floorAreaM2: Math.round(totalFloorAreaM2 * 100) / 100,
-      perimeterM: Math.round(totalPerimeterM * 100) / 100,
-      grossWallAreaM2: Math.round(totalGrossWallAreaM2 * 100) / 100,
-      openingDeductionM2: Math.round(totalOpeningDeductionM2 * 100) / 100,
-      netWallAreaM2: Math.round(netWallAreaM2 * 100) / 100,
+      floorAreaM2: r2(totalFloorAreaM2),
+      perimeterM: r2(totalPerimeterM),
+      totalWallLengthM: r2(totalWallLengthM),
+      grossWallAreaM2: r2(effectiveGrossWallAreaM2),
+      openingDeductionM2: r2(totalOpeningDeductionM2),
+      netWallAreaM2: r2(netWallAreaM2),
       openings: { doors: doorCount, windows: windowCount, archways: archwayCount, stairs: stairsCount },
+      utilities: {
+        outlets: outletCount,
+        switches: switchCount,
+        panels: panelCount,
+        sinks: sinkCount,
+        toilets: toiletCount,
+        shutoffs: shutoffCount,
+      },
+    },
+    trades: {
+      painting: {
+        grossWallAreaM2: r2(effectiveGrossWallAreaM2),
+        openingDeductionM2: r2(totalOpeningDeductionM2),
+        netWallAreaM2: r2(netWallAreaM2),
+        ceilingAreaM2: r2(totalFloorAreaM2),
+        basedOnOpenWalls: !hasClosedRooms && totalWallSegments > 0,
+      },
+      trimCarpentry: {
+        baseboardLinearM: r2(baseboardLinearM),
+        crownLinearM: r2(effectiveBaseboardSourceM),
+        doorCasingCount: doorCount,
+        windowCasingCount: windowCount,
+        archwayCasingCount: archwayCount,
+        estimatedCasingLinearM: r2(totalCasingLinearM),
+        stairsCount,
+      },
+      flooring: {
+        floorAreaM2: r2(totalFloorAreaM2),
+        perimeterM: r2(totalPerimeterM),
+        roomCount: roomTakeoffs.length,
+      },
+      electrical: {
+        outletCount,
+        switchCount,
+        panelCount,
+        panels: electricalPanels,
+        fixtures: electricalFixtures,
+      },
+      plumbing: {
+        sinkCount,
+        toiletCount,
+        shutoffCount,
+        shutoffs: plumbingShutoffs,
+        fixtures: plumbingFixtures,
+      },
+    },
+    annotations: {
+      measurements: manualMeasurements,
+      textNotes: allTextNotes,
+      symbolNotes: allSymbolNotes,
     },
     rooms: roomTakeoffs,
     metadata: {
@@ -109,14 +365,17 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
 }
 
 /**
- * Dispatches a TuskFish hook event (supports both programmatic window.__TUSKFISH_HOOKS__
- * callbacks and standard DOM CustomEvents so external wrappers/landing pages can integrate).
- * @param {'estimate'|'contractor-match'} action
+ * Dispatches a silent programmatic hook event (supports window.__TUSKFISH_HOOKS__
+ * callbacks and standard DOM CustomEvents without rendering any UI).
+ * @param {'takeoff-ready'|'estimate'|'contractor-match'} action
  * @param {{ takeoff: Object, answers?: Object }} detail
  */
 export function dispatchTuskFishHook(action, detail) {
   const hookMap = typeof window !== 'undefined' ? window.__TUSKFISH_HOOKS__ : null;
   if (hookMap) {
+    if (action === 'takeoff-ready' && typeof hookMap.onTakeoffReady === 'function') {
+      return hookMap.onTakeoffReady(detail);
+    }
     if (action === 'estimate' && typeof hookMap.onRequestEstimate === 'function') {
       return hookMap.onRequestEstimate(detail);
     }

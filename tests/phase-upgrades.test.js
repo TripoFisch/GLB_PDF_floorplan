@@ -15,6 +15,8 @@ import { extractMultiSliceCrossSection } from '../src/cross-section.js';
 import { detectRooms, resolveRoomLabels } from '../src/room-detector.js';
 import { PlanDocument } from '../src/editor/plan-document.js';
 import { buildDXF, buildSVG } from '../src/vector-exporter.js';
+import { buildPlanData, parsePlanData } from '../src/plan-data-exporter.js';
+import { exportPDF } from '../src/pdf-exporter.js';
 import { buildTuskFishTakeoff, dispatchTuskFishHook } from '../src/integrations/tuskfish-hooks.js';
 import { MeshWorkerClient } from '../src/workers/mesh-worker-client.js';
 
@@ -223,6 +225,99 @@ describe('Phase 1–3 Optimizations, Refactored Seams & TuskFish Hooks', () => {
 
     const res = dispatchTuskFishHook('estimate', { takeoff, answers: { scope: 'interior-painting' } });
     expect(res.dispatched).toBe(true);
+  });
+
+  it('supports Electrical & Plumbing utility markers across geometry, JSON round-trip, SVG, DXF, and PDF', () => {
+    const mepSymbols = [
+      { id: 'e1', kind: 'panel', pos: [0, 2], angle: Math.PI / 2, width: 0.55, swing: 1, note: '200A Main' },
+      { id: 'e2', kind: 'outlet', pos: [4, 0], angle: 0, width: 0.28, swing: 1, note: 'GFCI' },
+      { id: 'e3', kind: 'switch', pos: [2, 0], angle: 0, width: 0.28, swing: 1 },
+      { id: 'p1', kind: 'shutoff', pos: [0, 3], angle: Math.PI / 2, width: 0.34, swing: 1, note: 'Main Valve' },
+      { id: 'p2', kind: 'sink', pos: [5, 2], angle: Math.PI / 2, width: 0.65, swing: -1, note: 'Kitchen Sink' },
+      { id: 'p3', kind: 'toilet', pos: [5, 3.5], angle: Math.PI / 2, width: 0.45, swing: -1 },
+    ];
+
+    for (const s of mepSymbols) {
+      const geom = computeSymbolGeometry(s);
+      expect(geom.kind).toBe(s.kind);
+      expect(['electrical', 'plumbing']).toContain(geom.trade);
+    }
+
+    const floor = {
+      name: 'Floor 1',
+      walls: [[[0, 0], [5, 0]], [[5, 0], [5, 4]], [[5, 4], [0, 4]], [[0, 4], [0, 0]]],
+      symbols: mepSymbols,
+      bounds: { minX: 0, minY: 0, maxX: 5, maxY: 4 },
+    };
+
+    const json = buildPlanData({ projectName: 'MEP Test', floors: [floor] });
+    const parsed = parsePlanData(JSON.stringify(json));
+    expect(parsed.floors[0].symbols).toHaveLength(6);
+    expect(parsed.floors[0].symbols[0].note).toBe('200A Main');
+    expect(parsed.floors[0].symbols[4].note).toBe('Kitchen Sink');
+
+    const svg = buildSVG({ floor: parsed.floors[0] });
+    expect(svg).toContain('200A Main');
+    expect(svg).toContain('Kitchen Sink');
+
+    const dxf = buildDXF({ floor: parsed.floors[0], units: 'imperial' });
+    expect(dxf).toContain('ELECTRICAL');
+    expect(dxf).toContain('PLUMBING');
+    expect(dxf).toContain('CIRCLE');
+
+    const { doc } = exportPDF({ projectName: 'MEP Test', floors: [parsed.floors[0]] });
+    expect(doc.output('arraybuffer').byteLength).toBeGreaterThan(1500);
+  });
+
+  it('computes trim, electrical/plumbing routing runs, and works for incomplete open-wall houses', () => {
+    // Incomplete house: only 2 walls (no closed room loop!), plus breaker panel, outlet, shutoff, sink, door, and manual ruler
+    const takeoff = buildTuskFishTakeoff({
+      projectName: 'Partial Kitchen Remodel',
+      units: 'imperial',
+      floors: [
+        {
+          name: 'Floor 1',
+          floorHeight: 0,
+          ceilingHeight: 3.0,
+          walls: [[[0, 0], [5, 0]], [[5, 0], [5, 4]]], // 9m open wall length, 0 closed rooms
+          rooms: [],
+          measurements: [{ id: 'm1', p1: [0, 0], p2: [3, 0], text: "9' 10\"" }],
+          textNotes: [{ id: 'n1', pos: [2, 1], text: 'Island goes here' }],
+          symbols: [
+            { id: 'd1', kind: 'door', pos: [1, 0], angle: 0, width: 0.9, swing: 1 },
+            { id: 'e0', kind: 'panel', pos: [0, 0], angle: 0, width: 0.55, swing: 1, note: '200A' },
+            { id: 'e1', kind: 'outlet', pos: [3, 4], angle: 0, width: 0.28, swing: 1, note: 'Fridge 20A' },
+            { id: 'p0', kind: 'shutoff', pos: [0, 1], angle: 0, width: 0.34, swing: 1 },
+            { id: 'p1', kind: 'sink', pos: [4, 4], angle: 0, width: 0.65, swing: 1 },
+          ],
+        },
+      ],
+    });
+
+    expect(takeoff.completeness.hasClosedRooms).toBe(false);
+    expect(takeoff.completeness.isIncompletePlan).toBe(true);
+    expect(takeoff.completeness.totalWallLengthM).toBeCloseTo(9, 2);
+    // Open-wall painting estimate: 9m * 3m = 27 m², minus 1 door (0.9 * 2.1 = 1.89) = 25.11 m²
+    expect(takeoff.trades.painting.basedOnOpenWalls).toBe(true);
+    expect(takeoff.trades.painting.grossWallAreaM2).toBeCloseTo(27, 1);
+    expect(takeoff.trades.painting.netWallAreaM2).toBeCloseTo(25.11, 1);
+    // Trim baseboard: 9m - 0.9m door = 8.1m
+    expect(takeoff.trades.trimCarpentry.baseboardLinearM).toBeCloseTo(8.1, 1);
+    expect(takeoff.trades.trimCarpentry.doorCasingCount).toBe(1);
+    // Electrical run from panel (0,0) -> outlet (3,4): straight = 5m, manhattan = 7m
+    expect(takeoff.trades.electrical.panelCount).toBe(1);
+    expect(takeoff.trades.electrical.outletCount).toBe(1);
+    expect(takeoff.trades.electrical.fixtures[0].nearestPanelRun.straightLineM).toBeCloseTo(5, 2);
+    expect(takeoff.trades.electrical.fixtures[0].nearestPanelRun.manhattanRunM).toBeCloseTo(7, 2);
+    // Plumbing run from shutoff (0,1) -> sink (4,4): straight = 5m, manhattan = 7m
+    expect(takeoff.trades.plumbing.shutoffCount).toBe(1);
+    expect(takeoff.trades.plumbing.sinkCount).toBe(1);
+    expect(takeoff.trades.plumbing.fixtures[0].nearestShutoffRun.straightLineM).toBeCloseTo(5, 2);
+    expect(takeoff.trades.plumbing.fixtures[0].nearestShutoffRun.manhattanRunM).toBeCloseTo(7, 2);
+    // Annotations & trade flags
+    expect(takeoff.annotations.measurements).toHaveLength(1);
+    expect(takeoff.annotations.textNotes).toHaveLength(1);
+    expect(takeoff.detectedTrades).toEqual(expect.arrayContaining(['painting', 'trim-carpentry', 'electrical', 'plumbing']));
   });
 
   it('MeshWorkerClient gracefully falls back to main-thread slicing in Node', async () => {

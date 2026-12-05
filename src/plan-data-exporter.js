@@ -1,5 +1,6 @@
 import { detectRooms, resolveRoomLabels } from './room-detector.js';
 import { pointInPolygon, polygonAreaAndCentroid, polygonInteriorPoint } from './utils/geometry.js';
+import { ALLOWED_SYMBOL_KINDS, getDefaultSymbolWidth } from './utils/symbol-geometry.js';
 import { saveTextFile } from './utils/file-save.js';
 
 /**
@@ -60,7 +61,7 @@ function buildSingleFloorData(floorSpec, defaultIdx, tolerance, reusePrecomputed
       })
       .filter(Boolean),
     symbols: symbols.map((s) => {
-      const defaultW = s.kind === 'door' ? 0.9 : s.kind === 'stairs' ? 1.0 : 1.2;
+      const defaultW = getDefaultSymbolWidth(s.kind);
       const out = {
         id: s.id,
         kind: s.kind,
@@ -71,6 +72,9 @@ function buildSingleFloorData(floorSpec, defaultIdx, tolerance, reusePrecomputed
       };
       if (s.kind === 'stairs') {
         out.length = round(s.length || 2.8);
+      }
+      if (s.note && String(s.note).trim()) {
+        out.note = String(s.note).trim();
       }
       return out;
     }),
@@ -253,11 +257,10 @@ export function parsePlanData(jsonInput, tolerance = 0.05) {
       }
     }
 
-    const allowedSymbols = new Set(['door', 'window', 'archway', 'stairs']);
     const symbols = (Array.isArray(rawFloor.symbols) ? rawFloor.symbols : [])
-      .filter((s) => s && allowedSymbols.has(s.kind) && Array.isArray(s.pos))
+      .filter((s) => s && ALLOWED_SYMBOL_KINDS.has(s.kind) && Array.isArray(s.pos))
       .map((s, si) => {
-        const defaultW = s.kind === 'door' ? 0.9 : s.kind === 'stairs' ? 1.0 : 1.2;
+        const defaultW = getDefaultSymbolWidth(s.kind);
         const out = {
           id: s.id || `s_imp_${idx}_${si}`,
           kind: s.kind,
@@ -268,6 +271,9 @@ export function parsePlanData(jsonInput, tolerance = 0.05) {
         };
         if (s.kind === 'stairs') {
           out.length = Number(s.length) || 2.8;
+        }
+        if (s.note && String(s.note).trim()) {
+          out.note = String(s.note).trim();
         }
         return out;
       });

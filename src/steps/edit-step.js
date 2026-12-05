@@ -563,14 +563,35 @@ export function handleCleanIntersections() {
 }
 
 export function selectTool(tool) {
-  $$('.btn-tool[data-tool]').forEach((b) => b.classList.remove('active'));
-  $(`.btn-tool[data-tool="${tool}"]`)?.classList.add('active');
+  $$('.btn-tool[data-tool], .btn-utility-tool[data-tool]').forEach((b) => b.classList.remove('active'));
+  $(`.btn-tool[data-tool="${tool}"], .btn-utility-tool[data-tool="${tool}"]`)?.classList.add('active');
+  const utilPop = $('#utilities-popover');
+  if (utilPop && !utilPop.hidden) {
+    utilPop.hidden = true;
+    $('#btn-utilities')?.setAttribute('aria-expanded', 'false');
+  }
   ensureEditor().setTool(tool);
 }
 
 export function bindEditStepEvents({ goToStep, recordCurrentPlanInRecent }) {
-  $$('.btn-tool[data-tool]').forEach((btn) => {
+  $$('.btn-tool[data-tool], .btn-utility-tool[data-tool]').forEach((btn) => {
     btn.addEventListener('click', () => selectTool(btn.dataset.tool));
+  });
+
+  // Utilities (Electrical & Plumbing) popover
+  const utilitiesBtn = $('#btn-utilities');
+  const utilitiesPopover = $('#utilities-popover');
+  utilitiesBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isOpen = !utilitiesPopover.hidden;
+    utilitiesPopover.hidden = isOpen;
+    utilitiesBtn.setAttribute('aria-expanded', String(!isOpen));
+  });
+  document.addEventListener('click', (e) => {
+    if (utilitiesPopover && !utilitiesPopover.hidden && !e.target.closest?.('.utilities-menu-wrap')) {
+      utilitiesPopover.hidden = true;
+      utilitiesBtn?.setAttribute('aria-expanded', 'false');
+    }
   });
 
   $('#btn-undo')?.addEventListener('click', () => ensureEditor().undo());

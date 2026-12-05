@@ -3,6 +3,7 @@
  */
 import { $ } from '../state/app-state.js';
 import { formatDistance, parseLengthInputMeters } from '../utils/units.js';
+import { MEP_SYMBOL_KINDS, getSymbolMeta } from '../utils/symbol-geometry.js';
 import { showError } from './modals.js';
 
 export function renderPropertiesBar(summary, { units, ensureEditor }) {
@@ -84,6 +85,60 @@ export function renderPropertiesBar(summary, { units, ensureEditor }) {
 
   if (summary.kind === 'symbol') {
     const symKind = summary.symbolKind;
+    if (MEP_SYMBOL_KINDS.has(symKind)) {
+      const meta = getSymbolMeta(symKind);
+      const badge = document.createElement('span');
+      badge.className = 'prop-badge';
+      badge.textContent = meta.label;
+
+      const noteLabel = document.createElement('span');
+      noteLabel.textContent = 'Note:';
+
+      const noteInput = document.createElement('input');
+      noteInput.type = 'text';
+      noteInput.className = 'form-input prop-input';
+      noteInput.style.width = '140px';
+      noteInput.value = summary.note || '';
+      noteInput.placeholder = symKind === 'panel'
+        ? 'e.g. 200A Main'
+        : symKind === 'outlet'
+          ? 'e.g. GFCI 20A'
+          : symKind === 'shutoff'
+            ? 'e.g. Main Valve'
+            : 'Optional note...';
+
+      const saveNote = () => {
+        ensureEditor().updateSelectedSymbol({ note: noteInput.value });
+      };
+      noteInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveNote();
+        }
+      });
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn btn-primary btn-xs';
+      saveBtn.textContent = 'Save';
+      saveBtn.addEventListener('click', saveNote);
+
+      const flipBtn = document.createElement('button');
+      flipBtn.type = 'button';
+      flipBtn.className = 'btn btn-secondary btn-xs';
+      flipBtn.textContent = 'Flip Side (Space)';
+      flipBtn.addEventListener('click', () => ensureEditor().flipSelectedSymbol());
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-secondary btn-xs';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', () => ensureEditor().deleteSelectedItem());
+
+      bar.append(badge, noteLabel, noteInput, saveBtn, flipBtn, delBtn);
+      return;
+    }
+
     const isDoor = symKind === 'door';
     const isStairs = symKind === 'stairs';
     const isArch = symKind === 'archway';

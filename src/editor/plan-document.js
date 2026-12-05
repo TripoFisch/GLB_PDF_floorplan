@@ -275,6 +275,7 @@ export class PlanDocument {
         width: item.data.width || getDefaultSymbolWidth(item.data.kind),
         length: item.data.kind === 'stairs' ? (item.data.length || 2.8) : undefined,
         swing: item.data.swing === -1 ? -1 : 1,
+        note: item.data.note || '',
       };
     }
     if (item.type === 'measurement' && item.data) {

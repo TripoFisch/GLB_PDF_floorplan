@@ -4,7 +4,7 @@
  */
 import { jsPDF } from 'jspdf';
 import { formatDistance, formatArea } from './utils/geometry.js';
-import { computeSymbolGeometry } from './utils/symbol-geometry.js';
+import { computeSymbolGeometry, MEP_SYMBOL_KINDS } from './utils/symbol-geometry.js';
 import { saveBlobFile } from './utils/file-save.js';
 import { resolveRoomLabels } from './room-detector.js';
 import {
@@ -28,8 +28,51 @@ export {
 /**
  * Draw an architectural door, window, archway, or stairs symbol onto jsPDF.
  */
-function drawPDFSymbol(doc, sym, toPage) {
+function drawPDFSymbol(doc, sym, toPage, mmPerMeter) {
   const g = computeSymbolGeometry(sym);
+
+  if (MEP_SYMBOL_KINDS.has(g.kind)) {
+    const rgb = g.trade === 'electrical' ? [180, 83, 9] : [14, 116, 144];
+    doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
+    doc.setLineWidth(0.3);
+
+    for (const poly of g.polygons || []) {
+      const pts = poly.points.map(([x, y]) => toPage(x, y));
+      if (pts.length < 3) continue;
+      if (poly.filled) doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+      else doc.setFillColor(255, 255, 255);
+      doc.moveTo(pts[0].x, pts[0].y);
+      for (let k = 1; k < pts.length; k++) doc.lineTo(pts[k].x, pts[k].y);
+      doc.close();
+      doc.fillStroke();
+    }
+    for (const [a, b] of g.lines || []) {
+      const pa = toPage(a[0], a[1]);
+      const pb = toPage(b[0], b[1]);
+      doc.line(pa.x, pa.y, pb.x, pb.y);
+    }
+    for (const c of g.circles || []) {
+      const pc = toPage(c.center[0], c.center[1]);
+      const rMm = Math.max(0.3, c.radius * mmPerMeter);
+      if (c.filled) {
+        doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+        doc.circle(pc.x, pc.y, rMm, 'FD');
+      } else {
+        doc.setFillColor(255, 255, 255);
+        doc.circle(pc.x, pc.y, rMm, 'FD');
+      }
+    }
+    const labelText = sym.note || g.label;
+    const labelAnchor = g.labelPos || (sym.note ? g.center : null);
+    if (labelText && labelAnchor) {
+      const lp = toPage(labelAnchor[0], labelAnchor[1]);
+      doc.setFontSize(4.5);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(rgb[0], rgb[1], rgb[2]);
+      doc.text(labelText, lp.x, lp.y + 0.7, { align: 'center' });
+    }
+    return;
+  }
 
   if (g.kind === 'stairs') {
     const [c1, c2, c3, c4] = g.corners.map(([x, y]) => toPage(x, y));
@@ -326,9 +369,9 @@ export function exportPDF(options) {
       doc.line(p1.x, p1.y, p2.x, p2.y);
     }
 
-    // === Draw doors, windows, archways & stairs ===
+    // === Draw doors, windows, archways, stairs & utility markers ===
     for (const sym of symbols) {
-      drawPDFSymbol(doc, sym, toPage);
+      drawPDFSymbol(doc, sym, toPage, mmPerMeter);
     }
 
     // === Room labels & areas ===

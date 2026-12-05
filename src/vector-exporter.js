@@ -3,7 +3,7 @@
  * (single-floor and multi-floor side-by-side), and high-DPI PNG files.
  */
 import { formatDistance, formatArea } from './utils/geometry.js';
-import { computeSymbolGeometry } from './utils/symbol-geometry.js';
+import { computeSymbolGeometry, MEP_SYMBOL_KINDS, getSymbolMeta } from './utils/symbol-geometry.js';
 import { saveBlobFile, saveTextFile } from './utils/file-save.js';
 import { resolveRoomLabels } from './room-detector.js';
 
@@ -88,6 +88,26 @@ export function buildSVG({
     lines.push('  <g id="symbols">');
     for (const sym of symbols) {
       const g = computeSymbolGeometry(sym);
+      if (MEP_SYMBOL_KINDS.has(g.kind)) {
+        const stroke = g.trade === 'electrical' ? '#b45309' : '#0e7490';
+        const tint = g.trade === 'electrical' ? '#fef3c7' : '#ecfeff';
+        for (const poly of g.polygons || []) {
+          const pts = poly.points.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(' ');
+          lines.push(`    <polygon points="${pts}" fill="${poly.filled ? stroke : tint}" stroke="${stroke}" stroke-width="0.03" />`);
+        }
+        for (const [a, b] of g.lines || []) {
+          lines.push(`    <line x1="${a[0].toFixed(4)}" y1="${a[1].toFixed(4)}" x2="${b[0].toFixed(4)}" y2="${b[1].toFixed(4)}" stroke="${stroke}" stroke-width="0.03" />`);
+        }
+        for (const c of g.circles || []) {
+          lines.push(`    <circle cx="${c.center[0].toFixed(4)}" cy="${c.center[1].toFixed(4)}" r="${c.radius.toFixed(4)}" fill="${c.filled ? stroke : tint}" stroke="${stroke}" stroke-width="0.03" />`);
+        }
+        const labelText = sym.note || g.label;
+        const labelAnchor = g.labelPos || (sym.note ? g.center : null);
+        if (labelText && labelAnchor) {
+          lines.push(`    <text x="${labelAnchor[0].toFixed(4)}" y="${labelAnchor[1].toFixed(4)}" font-size="0.16" font-weight="700" font-family="sans-serif" text-anchor="middle" dominant-baseline="central" fill="${stroke}">${escapeXml(labelText)}</text>`);
+        }
+        continue;
+      }
       if (g.kind === 'stairs') {
         lines.push(`    <polygon points="${g.corners.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(' ')}" fill="#ffffff" stroke="#0f172a" stroke-width="0.045" />`);
         for (const [t1, t2] of g.treads) {
@@ -215,6 +235,34 @@ function emitFloorEntitiesDXF(floor, { offsetX = 0, units, scaleFactor, textHeig
 
   for (const sym of symbols) {
     const g = computeSymbolGeometry(sym);
+    if (MEP_SYMBOL_KINDS.has(g.kind)) {
+      const layer = getSymbolMeta(g.kind).dxfLayer;
+      for (const poly of g.polygons || []) {
+        const pts = poly.points;
+        for (let k = 0; k < pts.length; k++) {
+          const a = pts[k];
+          const b = pts[(k + 1) % pts.length];
+          emitLine(layer, a[0], a[1], b[0], b[1]);
+        }
+      }
+      for (const [a, b] of g.lines || []) {
+        emitLine(layer, a[0], a[1], b[0], b[1]);
+      }
+      for (const c of g.circles || []) {
+        pushPair(0, 'CIRCLE');
+        pushPair(8, layer);
+        pushPair(10, toX(c.center[0]));
+        pushPair(20, toY(c.center[1]));
+        pushPair(30, 0);
+        pushPair(40, (c.radius * scaleFactor).toFixed(4));
+      }
+      const labelText = sym.note || g.label;
+      const labelAnchor = g.labelPos || (sym.note ? g.center : null);
+      if (labelText && labelAnchor) {
+        emitText(layer, labelAnchor[0], labelAnchor[1], labelText);
+      }
+      continue;
+    }
     if (g.kind === 'stairs') {
       const [c1, c2, c3, c4] = g.corners;
       emitLine('STAIRS', c1[0], c1[1], c2[0], c2[1]);
@@ -314,6 +362,8 @@ export function buildDXF({ floor, floors, units = 'imperial' }) {
     ['WINDOWS', 5],
     ['OPENINGS', 6],
     ['STAIRS', 1],
+    ['ELECTRICAL', 40],
+    ['PLUMBING', 140],
     ['ROOMS', 4],
     ['DIMENSIONS', 8],
     ['NOTES', 2],

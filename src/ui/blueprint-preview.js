@@ -4,7 +4,7 @@
  */
 import { getPaperDimensions, formatScaleLabel, computeBlueprintScale, computeScaleBar } from '../utils/blueprint-layout.js';
 import { formatDistance, formatArea } from '../utils/geometry.js';
-import { computeSymbolGeometry } from '../utils/symbol-geometry.js';
+import { computeSymbolGeometry, MEP_SYMBOL_KINDS } from '../utils/symbol-geometry.js';
 import { resolveRoomLabels } from '../room-detector.js';
 import { renderEmptyState } from './empty-states.js';
 
@@ -172,9 +172,48 @@ export function renderBlueprintPreview(container, opts) {
     }));
   }
 
-  // Doors, Windows, Archways & Stairs via unified symbol geometry
+  // Doors, Windows, Archways, Stairs & Utility (MEP) Markers via unified symbol geometry
   for (const sym of symbols) {
     const g = computeSymbolGeometry(sym);
+    if (MEP_SYMBOL_KINDS.has(g.kind)) {
+      const stroke = g.trade === 'electrical' ? '#b45309' : '#0e7490';
+      const tint = g.trade === 'electrical' ? '#fef3c7' : '#ecfeff';
+      for (const poly of g.polygons || []) {
+        const pts = poly.points.map(([x, y]) => {
+          const p = toPage(x, y);
+          return `${p.x},${p.y}`;
+        }).join(' ');
+        drawingGroup.appendChild(svgEl('polygon', {
+          points: pts,
+          fill: poly.filled ? stroke : tint,
+          stroke,
+          'stroke-width': 0.3,
+        }));
+      }
+      for (const [a, b] of g.lines || []) {
+        const pa = toPage(a[0], a[1]);
+        const pb = toPage(b[0], b[1]);
+        drawingGroup.appendChild(svgEl('line', { x1: pa.x, y1: pa.y, x2: pb.x, y2: pb.y, stroke, 'stroke-width': 0.3 }));
+      }
+      for (const c of g.circles || []) {
+        const pc = toPage(c.center[0], c.center[1]);
+        drawingGroup.appendChild(svgEl('circle', {
+          cx: pc.x, cy: pc.y, r: c.radius * mmPerMeter,
+          fill: c.filled ? stroke : tint, stroke, 'stroke-width': 0.3,
+        }));
+      }
+      const labelText = sym.note || g.label;
+      const labelAnchor = g.labelPos || (sym.note ? g.center : null);
+      if (labelText && labelAnchor) {
+        const lp = toPage(labelAnchor[0], labelAnchor[1]);
+        drawingGroup.appendChild(svgEl('text', {
+          x: lp.x, y: lp.y,
+          'text-anchor': 'middle', 'dominant-baseline': 'central',
+          'font-size': 2.2, 'font-weight': 700, 'font-family': 'sans-serif', fill: stroke,
+        }, labelText));
+      }
+      continue;
+    }
     if (g.kind === 'stairs') {
       const corners = g.corners.map(([x, y]) => toPage(x, y));
       drawingGroup.appendChild(svgEl('polygon', {

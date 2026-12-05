@@ -7,7 +7,7 @@
  */
 import { select } from 'd3-selection';
 import { formatDistance, formatArea } from '../utils/geometry.js';
-import { computeSymbolGeometry } from '../utils/symbol-geometry.js';
+import { computeSymbolGeometry, MEP_SYMBOL_KINDS } from '../utils/symbol-geometry.js';
 import { resolveRoomLabels } from '../room-detector.js';
 
 const ALL_LAYERS = {
@@ -202,11 +202,51 @@ export class SvgRenderer {
     const geom = computeSymbolGeometry(sym);
 
     const g = parentLayer.append('g')
-      .attr('class', `symbol-group symbol-${geom.kind}${isSelected ? ' selected' : ''}${isPreview ? ' preview' : ''}`)
+      .attr('class', `symbol-group symbol-${geom.kind} symbol-trade-${geom.trade}${isSelected ? ' selected' : ''}${isPreview ? ' preview' : ''}`)
       .attr('data-type', isPreview ? null : 'symbol')
       .attr('data-id', isPreview ? null : sym.id);
 
     const tag = (el) => el.attr('data-type', isPreview ? null : 'symbol').attr('data-id', isPreview ? null : sym.id);
+
+    if (MEP_SYMBOL_KINDS.has(geom.kind)) {
+      const strokeColor = geom.trade === 'electrical' ? '#f59e0b' : '#06b6d4';
+      const fillColor = geom.trade === 'electrical' ? 'rgba(245, 158, 11, 0.32)' : 'rgba(6, 182, 212, 0.28)';
+
+      for (const poly of geom.polygons || []) {
+        tag(g.append('polygon'))
+          .attr('class', 'symbol-mep-shape')
+          .attr('points', poly.points.map(([x, y]) => `${x},${y}`).join(' '))
+          .attr('fill', poly.filled ? strokeColor : fillColor)
+          .attr('stroke', strokeColor);
+      }
+      for (const [a, b] of geom.lines || []) {
+        tag(g.append('line'))
+          .attr('class', 'symbol-mep-line')
+          .attr('x1', a[0]).attr('y1', a[1])
+          .attr('x2', b[0]).attr('y2', b[1])
+          .attr('stroke', strokeColor);
+      }
+      for (const c of geom.circles || []) {
+        tag(g.append('circle'))
+          .attr('class', 'symbol-mep-shape')
+          .attr('cx', c.center[0]).attr('cy', c.center[1])
+          .attr('r', c.radius)
+          .attr('fill', c.filled ? strokeColor : fillColor)
+          .attr('stroke', strokeColor);
+      }
+      const labelText = sym.note || geom.label;
+      const labelAnchor = geom.labelPos || (sym.note ? geom.center : null);
+      if (labelText && labelAnchor) {
+        tag(g.append('text'))
+          .attr('class', 'symbol-mep-label')
+          .attr('x', labelAnchor[0])
+          .attr('y', labelAnchor[1])
+          .attr('font-size', Math.max(0.11, Math.min(0.22, geom.width * 0.42)))
+          .attr('fill', strokeColor)
+          .text(labelText);
+      }
+      return g;
+    }
 
     if (geom.kind === 'stairs') {
       tag(g.append('polygon'))

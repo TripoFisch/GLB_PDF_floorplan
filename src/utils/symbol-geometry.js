@@ -1,18 +1,41 @@
 /**
- * Single source of truth for architectural symbol geometry (door, window, archway, stairs)
- * in 2D world space (meters). Consumed by FloorPlanEditor, BlueprintPreview, PDFExporter,
- * and VectorExporter (SVG & DXF) so every renderer stays 100% consistent.
+ * Single source of truth for architectural & MEP/utility symbol geometry in 2D world space (meters).
+ * Supports architectural openings/circulation (door, window, archway, stairs) and
+ * contractor/trade utility markers (outlet, switch, panel, sink, toilet, shutoff).
+ * Consumed by FloorPlanEditor, BlueprintPreview, PDFExporter, and VectorExporter (SVG & DXF).
  */
 
+export const SYMBOL_CATALOG = {
+  door:    { label: 'Door',          trade: 'architecture', dxfLayer: 'DOORS',      defaultWidth: 0.9,  wallSnapped: true,  breaksWall: true },
+  window:  { label: 'Window',        trade: 'architecture', dxfLayer: 'WINDOWS',    defaultWidth: 1.2,  wallSnapped: true,  breaksWall: true },
+  archway: { label: 'Archway',       trade: 'architecture', dxfLayer: 'OPENINGS',   defaultWidth: 1.2,  wallSnapped: true,  breaksWall: true },
+  stairs:  { label: 'Stairs',        trade: 'architecture', dxfLayer: 'STAIRS',     defaultWidth: 1.0,  wallSnapped: false, breaksWall: false },
+  outlet:  { label: 'Outlet',        trade: 'electrical',   dxfLayer: 'ELECTRICAL', defaultWidth: 0.28, wallSnapped: true,  breaksWall: false },
+  switch:  { label: 'Light Switch',  trade: 'electrical',   dxfLayer: 'ELECTRICAL', defaultWidth: 0.28, wallSnapped: true,  breaksWall: false },
+  panel:   { label: 'Breaker Panel', trade: 'electrical',   dxfLayer: 'ELECTRICAL', defaultWidth: 0.55, wallSnapped: true,  breaksWall: false },
+  sink:    { label: 'Sink / Basin',  trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.65, wallSnapped: true,  breaksWall: false },
+  toilet:  { label: 'Toilet',        trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.45, wallSnapped: true,  breaksWall: false },
+  shutoff: { label: 'Water Shutoff', trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.34, wallSnapped: true,  breaksWall: false },
+};
+
+export const ALLOWED_SYMBOL_KINDS = new Set(Object.keys(SYMBOL_CATALOG));
+export const MEP_SYMBOL_KINDS = new Set(['outlet', 'switch', 'panel', 'sink', 'toilet', 'shutoff']);
+
+export function getSymbolMeta(kind) {
+  return SYMBOL_CATALOG[kind] || SYMBOL_CATALOG.door;
+}
+
+export function getSymbolTrade(kind) {
+  return (SYMBOL_CATALOG[kind] || SYMBOL_CATALOG.door).trade;
+}
+
 export function getDefaultSymbolWidth(kind) {
-  if (kind === 'door') return 0.9;
-  if (kind === 'stairs') return 1.0;
-  return 1.2;
+  return (SYMBOL_CATALOG[kind] || SYMBOL_CATALOG.door).defaultWidth;
 }
 
 /**
- * Computes normalized world-space geometry primitives for an architectural symbol.
- * @param {{ kind: 'door'|'window'|'archway'|'stairs', pos: [number, number], angle?: number, width?: number, length?: number, swing?: number }} sym
+ * Computes normalized world-space geometry primitives for any architectural or MEP symbol.
+ * @param {{ kind: string, pos: [number, number], angle?: number, width?: number, length?: number, swing?: number, note?: string }} sym
  * @returns {Object}
  */
 export function computeSymbolGeometry(sym) {
@@ -20,35 +43,184 @@ export function computeSymbolGeometry(sym) {
   const swing = sym.swing === -1 ? -1 : 1;
   const ux = Math.cos(angle);
   const uy = Math.sin(angle);
+  const vx = -uy * swing;
+  const vy = ux * swing;
   const posX = sym.pos[0];
   const posY = sym.pos[1];
+  const pt = (u, v) => [posX + ux * u + vx * v, posY + uy * u + vy * v];
+  const trade = getSymbolTrade(sym.kind);
 
+  // --- Electrical: Duplex Outlet (circle offset from wall + 2 prong lines) ---
+  if (sym.kind === 'outlet') {
+    const size = sym.width || 0.28;
+    const r = size * 0.38;
+    const offset = r * 1.35;
+    const center = pt(0, offset);
+    const prongSep = r * 0.42;
+    return {
+      kind: 'outlet',
+      trade,
+      width: size,
+      swing,
+      center,
+      radius: r,
+      lines: [
+        [pt(-prongSep, 0), pt(-prongSep, offset + r * 0.9)],
+        [pt(prongSep, 0), pt(prongSep, offset + r * 0.9)],
+      ],
+      polygons: [],
+      circles: [{ center, radius: r, filled: false }],
+      labelPos: null,
+      label: null,
+    };
+  }
+
+  // --- Electrical: Light Switch (wall stem + circle + 'S' label) ---
+  if (sym.kind === 'switch') {
+    const size = sym.width || 0.28;
+    const r = size * 0.42;
+    const center = pt(0, r * 1.45);
+    return {
+      kind: 'switch',
+      trade,
+      width: size,
+      swing,
+      center,
+      radius: r,
+      lines: [[pt(0, 0), pt(0, r * 0.45)]],
+      polygons: [],
+      circles: [{ center, radius: r, filled: false }],
+      labelPos: center,
+      label: 'S',
+    };
+  }
+
+  // --- Electrical: Breaker Panel / Main Box (half-shaded architectural panel box) ---
+  if (sym.kind === 'panel') {
+    const w = sym.width || 0.55;
+    const d = Math.max(0.18, w * 0.42);
+    const hw = w * 0.5;
+    const box = [pt(-hw, 0), pt(hw, 0), pt(hw, d), pt(-hw, d)];
+    const halfFill = [pt(-hw, 0), pt(hw, 0), pt(hw, d * 0.5), pt(-hw, d * 0.5)];
+    return {
+      kind: 'panel',
+      trade,
+      width: w,
+      swing,
+      center: pt(0, d * 0.5),
+      lines: [],
+      polygons: [
+        { points: box, filled: false },
+        { points: halfFill, filled: true },
+      ],
+      circles: [],
+      labelPos: pt(0, d + 0.16),
+      label: sym.note ? sym.note : 'PNL',
+    };
+  }
+
+  // --- Plumbing: Sink / Basin (counter/rim rect + inner basin + drain dot) ---
+  if (sym.kind === 'sink') {
+    const w = sym.width || 0.65;
+    const d = Math.max(0.42, w * 0.72);
+    const hw = w * 0.5;
+    const outer = [pt(-hw, 0), pt(hw, 0), pt(hw, d), pt(-hw, d)];
+    const pad = Math.min(w, d) * 0.14;
+    const inner = [pt(-hw + pad, pad), pt(hw - pad, pad), pt(hw - pad, d - pad), pt(-hw + pad, d - pad)];
+    const drain = pt(0, d * 0.42);
+    return {
+      kind: 'sink',
+      trade,
+      width: w,
+      swing,
+      center: pt(0, d * 0.5),
+      lines: [[pt(0, 0), pt(0, pad * 1.3)]],
+      polygons: [
+        { points: outer, filled: false },
+        { points: inner, filled: false },
+      ],
+      circles: [{ center: drain, radius: Math.max(0.035, Math.min(w, d) * 0.08), filled: true }],
+      labelPos: null,
+      label: null,
+    };
+  }
+
+  // --- Plumbing: Toilet (wall tank rect + front bowl circle) ---
+  if (sym.kind === 'toilet') {
+    const w = sym.width || 0.45;
+    const tankD = w * 0.42;
+    const hw = w * 0.5;
+    const tank = [pt(-hw, 0), pt(hw, 0), pt(hw, tankD), pt(-hw, tankD)];
+    const bowlR = w * 0.4;
+    const bowlCenter = pt(0, tankD + bowlR * 0.85);
+    return {
+      kind: 'toilet',
+      trade,
+      width: w,
+      swing,
+      center: bowlCenter,
+      lines: [],
+      polygons: [{ points: tank, filled: false }],
+      circles: [{ center: bowlCenter, radius: bowlR, filled: false }],
+      labelPos: null,
+      label: null,
+    };
+  }
+
+  // --- Plumbing: Main Water Shutoff / Plumbing Stack (valve bowtie + 'W' badge) ---
+  if (sym.kind === 'shutoff') {
+    const size = sym.width || 0.34;
+    const r = size * 0.44;
+    const offset = r * 1.4;
+    const center = pt(0, offset);
+    const tri1 = [pt(-r, offset - r * 0.65), pt(-r, offset + r * 0.65), center];
+    const tri2 = [pt(r, offset - r * 0.65), pt(r, offset + r * 0.65), center];
+    return {
+      kind: 'shutoff',
+      trade,
+      width: size,
+      swing,
+      center,
+      radius: r,
+      lines: [[pt(0, 0), pt(0, offset - r * 0.3)]],
+      polygons: [
+        { points: tri1, filled: false },
+        { points: tri2, filled: true },
+      ],
+      circles: [],
+      labelPos: pt(0, offset + r + 0.14),
+      label: sym.note ? sym.note : 'W',
+    };
+  }
+
+  // --- Architecture: Stairs ---
   if (sym.kind === 'stairs') {
     const width = sym.width || 1.0;
     const length = sym.length || 2.8;
     const hw = width * 0.5;
     const hl = length * 0.5;
-    const vx = -uy;
-    const vy = ux;
-    const pt = (u, v) => [posX + ux * u + vx * v, posY + uy * u + vy * v];
+    const sx = -uy;
+    const sy = ux;
+    const spt = (u, v) => [posX + ux * u + sx * v, posY + uy * u + sy * v];
 
-    const corners = [pt(-hl, -hw), pt(hl, -hw), pt(hl, hw), pt(-hl, hw)];
+    const corners = [spt(-hl, -hw), spt(hl, -hw), spt(hl, hw), spt(-hl, hw)];
     const numTreads = Math.max(4, Math.min(18, Math.round(length / 0.28)));
     const treads = [];
     for (let t = 1; t < numTreads; t++) {
       const f = -hl + (t / numTreads) * length;
-      treads.push([pt(f, -hw), pt(f, hw)]);
+      treads.push([spt(f, -hw), spt(f, hw)]);
     }
 
-    const a0 = pt(-swing * hl * 0.72, 0);
-    const a1 = pt(swing * hl * 0.72, 0);
+    const a0 = spt(-swing * hl * 0.72, 0);
+    const a1 = spt(swing * hl * 0.72, 0);
     const headLen = Math.min(0.24, width * 0.28);
-    const h1 = pt(swing * hl * 0.72 - swing * headLen, headLen * 0.7);
-    const h2 = pt(swing * hl * 0.72 - swing * headLen, -headLen * 0.7);
-    const labelPos = pt(-swing * hl * 0.22, 0);
+    const h1 = spt(swing * hl * 0.72 - swing * headLen, headLen * 0.7);
+    const h2 = spt(swing * hl * 0.72 - swing * headLen, -headLen * 0.7);
+    const labelPos = spt(-swing * hl * 0.22, 0);
 
     return {
       kind: 'stairs',
+      trade,
       width,
       length,
       swing,
@@ -61,6 +233,7 @@ export function computeSymbolGeometry(sym) {
     };
   }
 
+  // --- Architecture: Wall Openings (door, window, archway) ---
   const width = sym.width || getDefaultSymbolWidth(sym.kind);
   const half = width * 0.5;
   const nx = -uy * swing;
@@ -74,6 +247,7 @@ export function computeSymbolGeometry(sym) {
     const jy = ux * 0.085;
     return {
       kind: 'archway',
+      trade,
       width,
       swing,
       p1,
@@ -95,6 +269,7 @@ export function computeSymbolGeometry(sym) {
     const f2b = [p2[0] + px, p2[1] + py];
     return {
       kind: 'window',
+      trade,
       width,
       swing,
       p1,
@@ -105,12 +280,12 @@ export function computeSymbolGeometry(sym) {
     };
   }
 
-  // Door: leaf from hinge (p1) perpendicular by width, plus 90-deg quarter-circle swing arc to latch (p2)
   const tip = [p1[0] + nx * width, p1[1] + ny * width];
   const sweepFlag = swing === 1 ? 0 : 1;
 
   return {
     kind: 'door',
+    trade,
     width,
     swing,
     p1,
