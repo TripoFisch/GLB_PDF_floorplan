@@ -295,7 +295,7 @@ export async function handleSavePlanData(onRecordRecent) {
       const roomsMsg = roomCount
         ? `${roomCount} room${roomCount === 1 ? '' : 's'} across ${data.floors.length} floor${data.floors.length === 1 ? '' : 's'} saved.`
         : 'Walls saved. No closed rooms were found, so the walls will show as a guide to draw rooms over.';
-      showSuccess('Plan Data Saved', `${roomsMsg} Re-import this JSON file anytime in Step 1 or in TuskFish.`);
+      showSuccess('Plan Data Saved', `${roomsMsg} Re-import this JSON file anytime in Step 1 or in PaintingBusinessManager.`);
     }
   } catch (err) {
     console.error('Plan data export failed:', err);

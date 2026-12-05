@@ -407,17 +407,6 @@
                   <h3>Room Schedule Summary</h3>
                   <div id="export-rooms-summary"></div>
                 </div>
-
-                <div class="tuskfish-cta-card" id="tuskfish-cta-card">
-                  <div class="tuskfish-cta-header">
-                    <span class="tuskfish-badge">TuskFish Pro</span>
-                    <h4>Turn This Floor Plan Into a Job Estimate</h4>
-                  </div>
-                  <p class="tuskfish-takeoff-stats" id="tuskfish-takeoff-stats">Ready to calculate paintable wall surface, materials, and labor.</p>
-                  <button type="button" class="btn btn-primary btn-sm" id="btn-open-tuskfish">
-                    Estimate in TuskFish →
-                  </button>
-                </div>
               </div>
 
               <div class="export-preview-col">
@@ -585,49 +574,6 @@
             <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-settings">Reset Defaults</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-settings">Cancel</button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-save-settings" disabled>Save Changes</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- TuskFish Estimate & Contractor Match Modal -->
-    <div class="modal-overlay" id="tuskfish-modal" hidden>
-      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="tuskfish-modal-title">
-        <div class="modal-header" style="width: 100%;">
-          <div>
-            <h3 class="modal-title" id="tuskfish-modal-title">Estimate &amp; Takeoff with TuskFish</h3>
-            <p class="modal-subtitle" id="tuskfish-modal-summary">Computed room &amp; wall area takeoff ready for quoting.</p>
-          </div>
-          <button type="button" class="btn btn-tool" id="btn-close-tuskfish" aria-label="Close TuskFish estimate modal">×</button>
-        </div>
-        <div class="calibrate-form">
-          <div class="form-field">
-            <label class="form-label" for="tuskfish-scope-select">What are you estimating?</label>
-            <select class="form-select" id="tuskfish-scope-select">
-              <option value="interior-painting">Interior Painting (Walls, Ceilings &amp; Trim)</option>
-              <option value="flooring">Flooring &amp; Baseboards</option>
-              <option value="drywall-remodel">Drywall / Interior Remodel</option>
-              <option value="full-estimate">Full Multi-Trade Project Estimate</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <label class="form-label" for="tuskfish-timeline-select">Target Timeline</label>
-            <select class="form-select" id="tuskfish-timeline-select">
-              <option value="asap">Within 2 weeks</option>
-              <option value="1-3-months">1–3 months</option>
-              <option value="flexible" selected>Planning / Budgeting</option>
-            </select>
-          </div>
-          <label class="checkbox-inline">
-            <input type="checkbox" id="tuskfish-need-contractor" />
-            <span>Help match me with a local contractor who uses TuskFish</span>
-          </label>
-        </div>
-        <div class="settings-footer-buttons" style="width: 100%; justify-content: space-between; align-items: center;">
-          <a class="btn btn-secondary btn-sm" href="https://tuskfish.us/" target="_blank" rel="noopener noreferrer">About TuskFish ↗</a>
-          <div style="display: flex; gap: var(--space-2);">
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-tuskfish">Cancel</button>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-tuskfish-export-json">Export Takeoff for TuskFish (.json)</button>
           </div>
         </div>
       </div>
