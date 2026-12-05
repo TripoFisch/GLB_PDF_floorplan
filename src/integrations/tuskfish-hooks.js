@@ -12,7 +12,8 @@ const DEFAULT_ARCHWAY_AREA_M2 = 2.5;
 
 export const TUSKFISH_DEFAULT_CONFIG = {
   productName: 'TuskFish',
-  estimateUrl: '', // Set to hosted TuskFish app / landing URL when ready
+  estimateUrl: 'https://tuskfish.us/',
+  storeUrl: 'https://tripofisch.com/store/tusk-fish/',
   contractorMatchEnabled: true,
   scopes: [
     { id: 'interior-painting', label: 'Interior Painting' },
