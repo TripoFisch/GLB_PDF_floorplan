@@ -234,8 +234,7 @@ function initApp() {
       const errorOpen = !$('#error-modal')?.hidden;
       const calibrateOpen = !$('#calibrate-modal')?.hidden;
       const floorEditOpen = !$('#floor-edit-modal')?.hidden;
-      const tuskfishOpen = !$('#tuskfish-modal')?.hidden;
-      return Boolean(paletteCtrl?.isOpen() || settingsCtrl?.isOpen() || errorOpen || calibrateOpen || floorEditOpen || tuskfishOpen);
+      return Boolean(paletteCtrl?.isOpen() || settingsCtrl?.isOpen() || errorOpen || calibrateOpen || floorEditOpen);
     },
     handlers: {
       toggleCommandPalette: () => paletteCtrl?.toggle(),
@@ -256,7 +255,6 @@ function initApp() {
       closeTopModal: () => {
         if (paletteCtrl?.isOpen()) { paletteCtrl.close(); return true; }
         if (settingsCtrl?.isOpen()) { settingsCtrl.close(); return true; }
-        if ($('#tuskfish-modal') && !$('#tuskfish-modal').hidden) { $('#tuskfish-modal').hidden = true; return true; }
         if ($('#floor-edit-modal') && !$('#floor-edit-modal').hidden) { $('#floor-edit-modal').hidden = true; return true; }
         if ($('#calibrate-modal') && !$('#calibrate-modal').hidden) { $('#calibrate-modal').hidden = true; return true; }
         if ($('#error-modal') && !$('#error-modal').hidden) { $('#error-modal').hidden = true; return true; }

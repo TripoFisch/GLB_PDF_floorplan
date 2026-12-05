@@ -1,6 +1,6 @@
 /**
  * Step 4: Export PDF / PNG / SVG / DXF / JSON, Live Multi-Page Blueprint Preview,
- * Custom Title Block Logo Upload, and TuskFish Estimate Handoff.
+ * Custom Title Block Logo Upload, and silent programmatic takeoff hooks.
  */
 import { $, state } from '../state/app-state.js';
 import { formatDistance, formatArea } from '../utils/units.js';
@@ -64,11 +64,8 @@ export function getExportFloorsSnapshot() {
   });
 }
 
-function updateTuskFishSummaryCard(floors) {
-  const card = $('#tuskfish-cta-card');
-  const statsEl = $('#tuskfish-takeoff-stats');
-  if (!card || !statsEl) return;
-
+function publishTakeoffHook(floors) {
+  if (typeof window === 'undefined') return;
   const projectName = ($('#project-name')?.value || '').trim() || 'Floor Plan';
   const takeoff = buildTuskFishTakeoff({
     projectName,
@@ -76,16 +73,8 @@ function updateTuskFishSummaryCard(floors) {
     units: state.settings.units,
     metadata: state.exportMeta,
   });
-
-  if (takeoff.roomCount === 0 && floors.every((f) => (f.walls?.length || 0) === 0)) {
-    statsEl.textContent = 'Load a scan or draw rooms to compute paintable wall area and project takeoffs for TuskFish.';
-    return;
-  }
-
-  const floorAreaStr = formatArea(takeoff.totals.floorAreaM2, state.settings.units);
-  const netWallStr = formatArea(takeoff.totals.netWallAreaM2, state.settings.units);
-  const openingsTotal = takeoff.totals.openings.doors + takeoff.totals.openings.windows + takeoff.totals.openings.archways;
-  statsEl.textContent = `${takeoff.roomCount} ${takeoff.roomCount === 1 ? 'room' : 'rooms'} · ${floorAreaStr} floor · ${netWallStr} est. net wall area${openingsTotal > 0 ? ` · ${openingsTotal} openings` : ''}`;
+  window.__BAY_SCALLOP_TAKEOFF__ = takeoff;
+  dispatchTuskFishHook('takeoff-ready', { takeoff });
 }
 
 export function renderExportPreviewAndRooms({ loadSampleScan, goToStep }) {
@@ -133,7 +122,7 @@ export function renderExportPreviewAndRooms({ loadSampleScan, goToStep }) {
     onGoToEditor: () => goToStep(3),
   });
 
-  updateTuskFishSummaryCard(floors);
+  publishTakeoffHook(floors);
 
   if (!roomsSummaryEl) return;
 
@@ -303,45 +292,6 @@ export async function handleSavePlanData(onRecordRecent) {
   }
 }
 
-function openTuskFishModal(onRecordRecent) {
-  const modal = $('#tuskfish-modal');
-  const summaryEl = $('#tuskfish-modal-summary');
-  if (!modal) return;
-
-  const floors = getExportFloorsSnapshot();
-  const projectName = ($('#project-name')?.value || '').trim() || 'Floor Plan';
-  const takeoff = buildTuskFishTakeoff({
-    projectName,
-    floors,
-    units: state.settings.units,
-    metadata: state.exportMeta,
-  });
-
-  if (summaryEl) {
-    const floorArea = formatArea(takeoff.totals.floorAreaM2, state.settings.units);
-    const wallArea = formatArea(takeoff.totals.netWallAreaM2, state.settings.units);
-    const perim = formatDistance(takeoff.totals.perimeterM, state.settings.units);
-    summaryEl.textContent = `${takeoff.projectName}: ${takeoff.roomCount} rooms · ${floorArea} floor · ${wallArea} net wall surface · ${perim} total perimeter`;
-  }
-
-  modal.hidden = false;
-
-  const exportBtn = $('#btn-tuskfish-export-json');
-  if (exportBtn) {
-    exportBtn.onclick = async () => {
-      const scope = $('#tuskfish-scope-select')?.value || 'interior-painting';
-      const needContractor = Boolean($('#tuskfish-need-contractor')?.checked);
-      const timeline = $('#tuskfish-timeline-select')?.value || 'flexible';
-      dispatchTuskFishHook(needContractor ? 'contractor-match' : 'estimate', {
-        takeoff,
-        answers: { scope, needContractor, timeline },
-      });
-      modal.hidden = true;
-      await handleSavePlanData(onRecordRecent);
-    };
-  }
-}
-
 export function bindExportStepEvents(ctx) {
   const { goToStep, recordCurrentPlanInRecent } = ctx;
   const nameInput = $('#project-name');
@@ -431,13 +381,6 @@ export function bindExportStepEvents(ctx) {
   $('#btn-save-svg')?.addEventListener('click', handleSaveSVG);
   $('#btn-save-png')?.addEventListener('click', handleSavePNG);
   $('#btn-save-dxf')?.addEventListener('click', handleSaveDXF);
-
-  $('#btn-open-tuskfish')?.addEventListener('click', () => openTuskFishModal(recordCurrentPlanInRecent));
-  $('#btn-close-tuskfish')?.addEventListener('click', () => { $('#tuskfish-modal').hidden = true; });
-  $('#btn-cancel-tuskfish')?.addEventListener('click', () => { $('#tuskfish-modal').hidden = true; });
-  $('#tuskfish-modal')?.addEventListener('click', (e) => {
-    if (e.target === $('#tuskfish-modal')) $('#tuskfish-modal').hidden = true;
-  });
 
   $('#btn-save-pdf')?.addEventListener('click', async () => {
     const floors = getExportFloorsSnapshot().filter(
