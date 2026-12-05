@@ -1,7 +1,13 @@
 /**
- * Vector Exporters — generates standalone architectural SVG and AutoCAD R12 DXF files.
+ * Vector Exporters — generates standalone architectural SVG, AutoCAD R12 DXF
+ * (single-floor and multi-floor side-by-side), and high-DPI PNG files.
  */
-import { formatDistance, formatArea, pointInPolygon } from './utils/geometry.js';
+import { formatDistance, formatArea } from './utils/geometry.js';
+import { computeSymbolGeometry } from './utils/symbol-geometry.js';
+import { saveBlobFile, saveTextFile } from './utils/file-save.js';
+import { resolveRoomLabels } from './room-detector.js';
+
+export { saveTextFile };
 
 const METERS_TO_FEET = 3.28084;
 
@@ -21,15 +27,24 @@ function getBoundsFallback(floor) {
 /**
  * Builds a clean, layered architectural SVG document for a floor plan.
  * Coordinates are in meters (1 SVG unit = 1 meter, with viewBox padded around plan).
- * @param {{ projectName?: string, floor: Object, units?: 'imperial'|'metric', showRooms?: boolean, showNorth?: boolean, northAngle?: number }} opts
+ * @param {{ projectName?: string, floor: Object, units?: 'imperial'|'metric', showRooms?: boolean, showNorth?: boolean, northAngle?: number, wallThickness?: number }} opts
  * @returns {string}
  */
-export function buildSVG({ projectName = 'Floor Plan', floor, units = 'imperial', showRooms = true, showNorth = false, northAngle = 0 }) {
+export function buildSVG({
+  projectName = 'Floor Plan',
+  floor,
+  units = 'imperial',
+  showRooms = true,
+  showNorth = false,
+  northAngle = 0,
+  wallThickness = 0,
+}) {
   const walls = floor?.walls || floor?.segments || [];
   const rooms = floor?.rooms || [];
   const symbols = floor?.symbols || [];
   const measurements = floor?.measurements || [];
   const textNotes = floor?.textNotes || [];
+  const labeledRooms = resolveRoomLabels(rooms, textNotes);
   const bounds = getBoundsFallback(floor);
 
   const dataW = Math.max(1, bounds.maxX - bounds.minX);
@@ -39,6 +54,7 @@ export function buildSVG({ projectName = 'Floor Plan', floor, units = 'imperial'
   const vbY = bounds.minY - pad;
   const vbW = dataW + pad * 2;
   const vbH = dataH + pad * 2;
+  const wallStroke = wallThickness > 0 ? Math.max(0.08, Math.min(0.35, wallThickness)) : 0.08;
 
   const lines = [];
   lines.push(`<?xml version="1.0" encoding="UTF-8"?>`);
@@ -49,10 +65,10 @@ export function buildSVG({ projectName = 'Floor Plan', floor, units = 'imperial'
   lines.push(`  <rect x="${vbX.toFixed(4)}" y="${vbY.toFixed(4)}" width="${vbW.toFixed(4)}" height="${vbH.toFixed(4)}" fill="#ffffff" />`);
 
   // Rooms layer
-  if (showRooms && rooms.length > 0) {
+  if (showRooms && labeledRooms.length > 0) {
     const fills = ['#f1f5f9', '#ecfdf5', '#f5f3ff', '#fffbeb'];
     lines.push('  <g id="rooms">');
-    rooms.forEach((room, idx) => {
+    labeledRooms.forEach((room, idx) => {
       if (!room.polygon || room.polygon.length < 3) return;
       const pts = room.polygon.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(' ');
       lines.push(`    <polygon points="${pts}" fill="${fills[idx % fills.length]}" stroke="none" />`);
@@ -61,7 +77,7 @@ export function buildSVG({ projectName = 'Floor Plan', floor, units = 'imperial'
   }
 
   // Walls layer
-  lines.push('  <g id="walls" stroke="#0f172a" stroke-width="0.08" stroke-linecap="round" fill="none">');
+  lines.push(`  <g id="walls" stroke="#0f172a" stroke-width="${wallStroke.toFixed(3)}" stroke-linecap="round" fill="none">`);
   for (const [a, b] of walls) {
     lines.push(`    <line x1="${a[0].toFixed(4)}" y1="${a[1].toFixed(4)}" x2="${b[0].toFixed(4)}" y2="${b[1].toFixed(4)}" />`);
   }
@@ -71,74 +87,39 @@ export function buildSVG({ projectName = 'Floor Plan', floor, units = 'imperial'
   if (symbols.length > 0) {
     lines.push('  <g id="symbols">');
     for (const sym of symbols) {
-      const angle = sym.angle || 0;
-      const swing = sym.swing === -1 ? -1 : 1;
-      const ux = Math.cos(angle);
-      const uy = Math.sin(angle);
-
-      if (sym.kind === 'stairs') {
-        const width = sym.width || 1.0;
-        const length = sym.length || 2.8;
-        const hw = width * 0.5;
-        const hl = length * 0.5;
-        const vx = -uy;
-        const vy = ux;
-        const pt = (u, v) => [sym.pos[0] + ux * u + vx * v, sym.pos[1] + uy * u + vy * v];
-        const corners = [pt(-hl, -hw), pt(hl, -hw), pt(hl, hw), pt(-hl, hw)];
-        lines.push(`    <polygon points="${corners.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(' ')}" fill="#ffffff" stroke="#0f172a" stroke-width="0.045" />`);
-
-        const numTreads = Math.max(4, Math.min(18, Math.round(length / 0.28)));
-        for (let t = 1; t < numTreads; t++) {
-          const f = -hl + (t / numTreads) * length;
-          const [t1x, t1y] = pt(f, -hw);
-          const [t2x, t2y] = pt(f, hw);
-          lines.push(`    <line x1="${t1x.toFixed(4)}" y1="${t1y.toFixed(4)}" x2="${t2x.toFixed(4)}" y2="${t2y.toFixed(4)}" stroke="#64748b" stroke-width="0.025" />`);
+      const g = computeSymbolGeometry(sym);
+      if (g.kind === 'stairs') {
+        lines.push(`    <polygon points="${g.corners.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(' ')}" fill="#ffffff" stroke="#0f172a" stroke-width="0.045" />`);
+        for (const [t1, t2] of g.treads) {
+          lines.push(`    <line x1="${t1[0].toFixed(4)}" y1="${t1[1].toFixed(4)}" x2="${t2[0].toFixed(4)}" y2="${t2[1].toFixed(4)}" stroke="#64748b" stroke-width="0.025" />`);
         }
-
-        const [a0x, a0y] = pt(-swing * hl * 0.72, 0);
-        const [a1x, a1y] = pt(swing * hl * 0.72, 0);
-        const headLen = Math.min(0.24, width * 0.28);
-        const [h1x, h1y] = pt(swing * hl * 0.72 - swing * headLen, headLen * 0.7);
-        const [h2x, h2y] = pt(swing * hl * 0.72 - swing * headLen, -headLen * 0.7);
-        lines.push(`    <line x1="${a0x.toFixed(4)}" y1="${a0y.toFixed(4)}" x2="${a1x.toFixed(4)}" y2="${a1y.toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
-        lines.push(`    <line x1="${a1x.toFixed(4)}" y1="${a1y.toFixed(4)}" x2="${h1x.toFixed(4)}" y2="${h1y.toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
-        lines.push(`    <line x1="${a1x.toFixed(4)}" y1="${a1y.toFixed(4)}" x2="${h2x.toFixed(4)}" y2="${h2y.toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
-
-        const [lx, ly] = pt(-swing * hl * 0.22, 0);
-        lines.push(`    <text x="${lx.toFixed(4)}" y="${ly.toFixed(4)}" font-size="0.22" font-weight="700" font-family="sans-serif" text-anchor="middle" dominant-baseline="central" fill="#0f172a">UP</text>`);
+        const [a0, a1] = g.arrowShaft;
+        lines.push(`    <line x1="${a0[0].toFixed(4)}" y1="${a0[1].toFixed(4)}" x2="${a1[0].toFixed(4)}" y2="${a1[1].toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
+        for (const [ha, hb] of g.arrowHeads) {
+          lines.push(`    <line x1="${ha[0].toFixed(4)}" y1="${ha[1].toFixed(4)}" x2="${hb[0].toFixed(4)}" y2="${hb[1].toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
+        }
+        lines.push(`    <text x="${g.labelPos[0].toFixed(4)}" y="${g.labelPos[1].toFixed(4)}" font-size="0.22" font-weight="700" font-family="sans-serif" text-anchor="middle" dominant-baseline="central" fill="#0f172a">${g.label}</text>`);
         continue;
       }
 
-      const width = sym.width || (sym.kind === 'door' ? 0.9 : 1.2);
-      const half = width * 0.5;
-      const nx = -uy * swing;
-      const ny = ux * swing;
-      const x1 = sym.pos[0] - ux * half;
-      const y1 = sym.pos[1] - uy * half;
-      const x2 = sym.pos[0] + ux * half;
-      const y2 = sym.pos[1] + uy * half;
+      const [x1, y1] = g.p1;
+      const [x2, y2] = g.p2;
+      lines.push(`    <line x1="${x1.toFixed(4)}" y1="${y1.toFixed(4)}" x2="${x2.toFixed(4)}" y2="${y2.toFixed(4)}" stroke="#ffffff" stroke-width="${Math.max(0.14, wallStroke + 0.04).toFixed(3)}" />`);
 
-      // White break over underlying wall
-      lines.push(`    <line x1="${x1.toFixed(4)}" y1="${y1.toFixed(4)}" x2="${x2.toFixed(4)}" y2="${y2.toFixed(4)}" stroke="#ffffff" stroke-width="0.14" />`);
-
-      if (sym.kind === 'archway') {
-        const jx = -uy * 0.08;
-        const jy = ux * 0.08;
-        lines.push(`    <line x1="${(x1 - jx).toFixed(4)}" y1="${(y1 - jy).toFixed(4)}" x2="${(x1 + jx).toFixed(4)}" y2="${(y1 + jy).toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
-        lines.push(`    <line x1="${(x2 - jx).toFixed(4)}" y1="${(y2 - jy).toFixed(4)}" x2="${(x2 + jx).toFixed(4)}" y2="${(y2 + jy).toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
+      if (g.kind === 'archway') {
+        for (const [ja, jb] of g.jambs) {
+          lines.push(`    <line x1="${ja[0].toFixed(4)}" y1="${ja[1].toFixed(4)}" x2="${jb[0].toFixed(4)}" y2="${jb[1].toFixed(4)}" stroke="#0f172a" stroke-width="0.04" />`);
+        }
         lines.push(`    <line x1="${x1.toFixed(4)}" y1="${y1.toFixed(4)}" x2="${x2.toFixed(4)}" y2="${y2.toFixed(4)}" stroke="#64748b" stroke-width="0.025" stroke-dasharray="0.08 0.06" />`);
-      } else if (sym.kind === 'window') {
-        const px = -uy * 0.05;
-        const py = ux * 0.05;
-        lines.push(`    <line x1="${(x1 - px).toFixed(4)}" y1="${(y1 - py).toFixed(4)}" x2="${(x2 - px).toFixed(4)}" y2="${(y2 - py).toFixed(4)}" stroke="#0f172a" stroke-width="0.03" />`);
-        lines.push(`    <line x1="${(x1 + px).toFixed(4)}" y1="${(y1 + py).toFixed(4)}" x2="${(x2 + px).toFixed(4)}" y2="${(y2 + py).toFixed(4)}" stroke="#0f172a" stroke-width="0.03" />`);
+      } else if (g.kind === 'window') {
+        for (const [fa, fb] of g.frames) {
+          lines.push(`    <line x1="${fa[0].toFixed(4)}" y1="${fa[1].toFixed(4)}" x2="${fb[0].toFixed(4)}" y2="${fb[1].toFixed(4)}" stroke="#0f172a" stroke-width="0.03" />`);
+        }
         lines.push(`    <line x1="${x1.toFixed(4)}" y1="${y1.toFixed(4)}" x2="${x2.toFixed(4)}" y2="${y2.toFixed(4)}" stroke="#2563eb" stroke-width="0.025" />`);
       } else {
-        const tx = x1 + nx * width;
-        const ty = y1 + ny * width;
-        const sweepFlag = swing === 1 ? 0 : 1;
+        const [tx, ty] = g.tip;
         lines.push(`    <line x1="${x1.toFixed(4)}" y1="${y1.toFixed(4)}" x2="${tx.toFixed(4)}" y2="${ty.toFixed(4)}" stroke="#0f172a" stroke-width="0.045" />`);
-        lines.push(`    <path d="M ${tx.toFixed(4)} ${ty.toFixed(4)} A ${width.toFixed(4)} ${width.toFixed(4)} 0 0 ${sweepFlag} ${x2.toFixed(4)} ${y2.toFixed(4)}" fill="none" stroke="#64748b" stroke-width="0.025" stroke-dasharray="0.08 0.06" />`);
+        lines.push(`    <path d="M ${tx.toFixed(4)} ${ty.toFixed(4)} A ${g.width.toFixed(4)} ${g.width.toFixed(4)} 0 0 ${g.arc.sweepFlag} ${x2.toFixed(4)} ${y2.toFixed(4)}" fill="none" stroke="#64748b" stroke-width="0.025" stroke-dasharray="0.08 0.06" />`);
       }
     }
     lines.push('  </g>');
@@ -166,15 +147,13 @@ export function buildSVG({ projectName = 'Floor Plan', floor, units = 'imperial'
   // Room labels & Notes layer
   lines.push('  <g id="notes" font-family="sans-serif" text-anchor="middle">');
   if (showRooms) {
-    for (const room of rooms) {
-      if (!room.centroid) continue;
-      const hasNote = textNotes.some(
-        (n) => Array.isArray(n.pos) && n.text && n.text.trim() && room.polygon && pointInPolygon(n.pos, room.polygon)
-      );
-      if (!hasNote) {
-        lines.push(`    <text x="${room.centroid[0].toFixed(4)}" y="${(room.centroid[1] - fontSize * 0.3).toFixed(4)}" font-size="${(fontSize * 1.05).toFixed(3)}" font-weight="600" fill="#1e293b">${escapeXml(room.displayName || room.name)}</text>`);
+    for (const room of labeledRooms) {
+      const anchor = room.interiorPoint || room.centroid;
+      if (!anchor) continue;
+      if (!room.hasManualNote) {
+        lines.push(`    <text x="${anchor[0].toFixed(4)}" y="${(anchor[1] - fontSize * 0.3).toFixed(4)}" font-size="${(fontSize * 1.05).toFixed(3)}" font-weight="600" fill="#1e293b">${escapeXml(room.displayName)}</text>`);
       }
-      lines.push(`    <text x="${room.centroid[0].toFixed(4)}" y="${(room.centroid[1] + (hasNote ? fontSize * 1.3 : fontSize * 0.9)).toFixed(4)}" font-size="${(fontSize * 0.85).toFixed(3)}" fill="#64748b">${escapeXml(formatArea(room.area, units))}</text>`);
+      lines.push(`    <text x="${anchor[0].toFixed(4)}" y="${(anchor[1] + (room.hasManualNote ? fontSize * 1.3 : fontSize * 0.9)).toFixed(4)}" font-size="${(fontSize * 0.85).toFixed(3)}" fill="#64748b">${escapeXml(formatArea(room.area, units))}</text>`);
     }
   }
   for (const n of textNotes) {
@@ -198,31 +177,129 @@ export function buildSVG({ projectName = 'Floor Plan', floor, units = 'imperial'
   return lines.join('\n');
 }
 
-/**
- * Builds an AutoCAD R12 (AC1009) ASCII DXF document with layers for Walls, Doors, Windows,
- * Rooms, Dimensions, and Notes. Y is negated (-y) so CAD top-down matches the 2D view.
- * @param {{ floor: Object, units?: 'imperial'|'metric' }} opts
- * @returns {string}
- */
-export function buildDXF({ floor, units = 'imperial' }) {
+function emitFloorEntitiesDXF(floor, { offsetX = 0, units, scaleFactor, textHeight, pushPair }) {
   const walls = floor?.walls || floor?.segments || [];
   const rooms = floor?.rooms || [];
   const symbols = floor?.symbols || [];
   const measurements = floor?.measurements || [];
   const textNotes = floor?.textNotes || [];
+  const labeledRooms = resolveRoomLabels(rooms, textNotes);
 
-  const scaleFactor = units === 'metric' ? 1 : METERS_TO_FEET;
-  const insUnits = units === 'metric' ? 6 : 2; // 6 = meters, 2 = feet
-  const textHeight = (units === 'metric' ? 0.22 : 0.72).toFixed(4);
-  const toX = (x) => (x * scaleFactor).toFixed(4);
+  const toX = (x) => ((x + offsetX) * scaleFactor).toFixed(4);
   const toY = (y) => (-y * scaleFactor).toFixed(4);
+
+  const emitLine = (layer, x1, y1, x2, y2) => {
+    pushPair(0, 'LINE');
+    pushPair(8, layer);
+    pushPair(10, toX(x1));
+    pushPair(20, toY(y1));
+    pushPair(30, 0);
+    pushPair(11, toX(x2));
+    pushPair(21, toY(y2));
+    pushPair(31, 0);
+  };
+
+  const emitText = (layer, x, y, text) => {
+    pushPair(0, 'TEXT');
+    pushPair(8, layer);
+    pushPair(10, toX(x));
+    pushPair(20, toY(y));
+    pushPair(30, 0);
+    pushPair(40, textHeight);
+    pushPair(1, String(text));
+  };
+
+  for (const [a, b] of walls) {
+    emitLine('WALLS', a[0], a[1], b[0], b[1]);
+  }
+
+  for (const sym of symbols) {
+    const g = computeSymbolGeometry(sym);
+    if (g.kind === 'stairs') {
+      const [c1, c2, c3, c4] = g.corners;
+      emitLine('STAIRS', c1[0], c1[1], c2[0], c2[1]);
+      emitLine('STAIRS', c2[0], c2[1], c3[0], c3[1]);
+      emitLine('STAIRS', c3[0], c3[1], c4[0], c4[1]);
+      emitLine('STAIRS', c4[0], c4[1], c1[0], c1[1]);
+      for (const [t1, t2] of g.treads) {
+        emitLine('STAIRS', t1[0], t1[1], t2[0], t2[1]);
+      }
+      const [a0, a1] = g.arrowShaft;
+      emitLine('STAIRS', a0[0], a0[1], a1[0], a1[1]);
+      for (const [ha, hb] of g.arrowHeads) {
+        emitLine('STAIRS', ha[0], ha[1], hb[0], hb[1]);
+      }
+      emitText('STAIRS', g.labelPos[0], g.labelPos[1], g.label);
+      continue;
+    }
+
+    const [hx, hy] = g.p1;
+    const [lx, ly] = g.p2;
+
+    if (g.kind === 'archway') {
+      for (const [ja, jb] of g.jambs) {
+        emitLine('OPENINGS', ja[0], ja[1], jb[0], jb[1]);
+      }
+      emitLine('OPENINGS', hx, hy, lx, ly);
+    } else if (g.kind === 'window') {
+      for (const [fa, fb] of g.frames) {
+        emitLine('WINDOWS', fa[0], fa[1], fb[0], fb[1]);
+      }
+      emitLine('WINDOWS', hx, hy, lx, ly);
+    } else {
+      const [tx, ty] = g.tip;
+      emitLine('DOORS', hx, hy, tx, ty);
+
+      const normDeg = (deg) => ((deg % 360) + 360) % 360;
+      const aLatch = normDeg((Math.atan2(-(ly - hy), lx - hx) * 180) / Math.PI);
+      const aTip = normDeg((Math.atan2(-(ty - hy), tx - hx) * 180) / Math.PI);
+      const ccwSpan = normDeg(aTip - aLatch);
+      const startAngle = ccwSpan <= 180 ? aLatch : aTip;
+      const endAngle = ccwSpan <= 180 ? aTip : aLatch;
+
+      pushPair(0, 'ARC');
+      pushPair(8, 'DOORS');
+      pushPair(10, toX(hx));
+      pushPair(20, toY(hy));
+      pushPair(30, 0);
+      pushPair(40, (g.width * scaleFactor).toFixed(4));
+      pushPair(50, startAngle.toFixed(2));
+      pushPair(51, endAngle.toFixed(2));
+    }
+  }
+
+  for (const m of measurements) {
+    emitLine('DIMENSIONS', m.p1[0], m.p1[1], m.p2[0], m.p2[1]);
+    emitText('DIMENSIONS', (m.p1[0] + m.p2[0]) * 0.5, (m.p1[1] + m.p2[1]) * 0.5, m.text);
+  }
+
+  for (const room of labeledRooms) {
+    const anchor = room.interiorPoint || room.centroid;
+    if (!anchor) continue;
+    emitText('ROOMS', anchor[0], anchor[1], `${room.displayName} (${formatArea(room.area, units)})`);
+  }
+  for (const n of textNotes) {
+    emitText('NOTES', n.pos[0], n.pos[1], n.text);
+  }
+}
+
+/**
+ * Builds an AutoCAD R12 (AC1009) ASCII DXF document with layers for Walls, Doors, Windows,
+ * Openings, Stairs, Rooms, Dimensions, and Notes. Supports single `floor` or side-by-side `floors`.
+ * @param {{ floor?: Object, floors?: Array<Object>, units?: 'imperial'|'metric' }} opts
+ * @returns {string}
+ */
+export function buildDXF({ floor, floors, units = 'imperial' }) {
+  const floorList = Array.isArray(floors) && floors.length > 0 ? floors : (floor ? [floor] : []);
+  const scaleFactor = units === 'metric' ? 1 : METERS_TO_FEET;
+  const insUnits = units === 'metric' ? 6 : 2;
+  const textHeight = (units === 'metric' ? 0.22 : 0.72).toFixed(4);
 
   const out = [];
   const pushPair = (code, val) => {
     out.push(String(code), String(val));
   };
 
-  // HEADER
   pushPair(0, 'SECTION');
   pushPair(2, 'HEADER');
   pushPair(9, '$ACADVER');
@@ -231,7 +308,6 @@ export function buildDXF({ floor, units = 'imperial' }) {
   pushPair(70, insUnits);
   pushPair(0, 'ENDSEC');
 
-  // TABLES -> LAYERS
   const layers = [
     ['WALLS', 7],
     ['DOORS', 3],
@@ -257,177 +333,31 @@ export function buildDXF({ floor, units = 'imperial' }) {
   pushPair(0, 'ENDTAB');
   pushPair(0, 'ENDSEC');
 
-  // ENTITIES
   pushPair(0, 'SECTION');
   pushPair(2, 'ENTITIES');
 
-  const emitLine = (layer, x1, y1, x2, y2) => {
-    pushPair(0, 'LINE');
-    pushPair(8, layer);
-    pushPair(10, toX(x1));
-    pushPair(20, toY(y1));
-    pushPair(30, 0);
-    pushPair(11, toX(x2));
-    pushPair(21, toY(y2));
-    pushPair(31, 0);
-  };
-
-  const emitText = (layer, x, y, text) => {
-    pushPair(0, 'TEXT');
-    pushPair(8, layer);
-    pushPair(10, toX(x));
-    pushPair(20, toY(y));
-    pushPair(30, 0);
-    pushPair(40, textHeight);
-    pushPair(1, String(text));
-  };
-
-  // Walls
-  for (const [a, b] of walls) {
-    emitLine('WALLS', a[0], a[1], b[0], b[1]);
-  }
-
-  // Doors, Windows, Archways & Stairs
-  for (const sym of symbols) {
-    const angle = sym.angle || 0;
-    const swing = sym.swing === -1 ? -1 : 1;
-    const ux = Math.cos(angle);
-    const uy = Math.sin(angle);
-
-    if (sym.kind === 'stairs') {
-      const width = sym.width || 1.0;
-      const length = sym.length || 2.8;
-      const hw = width * 0.5;
-      const hl = length * 0.5;
-      const vx = -uy;
-      const vy = ux;
-      const pt = (u, v) => [sym.pos[0] + ux * u + vx * v, sym.pos[1] + uy * u + vy * v];
-      const [c1, c2, c3, c4] = [pt(-hl, -hw), pt(hl, -hw), pt(hl, hw), pt(-hl, hw)];
-
-      emitLine('STAIRS', c1[0], c1[1], c2[0], c2[1]);
-      emitLine('STAIRS', c2[0], c2[1], c3[0], c3[1]);
-      emitLine('STAIRS', c3[0], c3[1], c4[0], c4[1]);
-      emitLine('STAIRS', c4[0], c4[1], c1[0], c1[1]);
-
-      const numTreads = Math.max(4, Math.min(18, Math.round(length / 0.28)));
-      for (let t = 1; t < numTreads; t++) {
-        const f = -hl + (t / numTreads) * length;
-        const t1 = pt(f, -hw);
-        const t2 = pt(f, hw);
-        emitLine('STAIRS', t1[0], t1[1], t2[0], t2[1]);
-      }
-
-      const a0 = pt(-swing * hl * 0.72, 0);
-      const a1 = pt(swing * hl * 0.72, 0);
-      const headLen = Math.min(0.24, width * 0.28);
-      const h1 = pt(swing * hl * 0.72 - swing * headLen, headLen * 0.7);
-      const h2 = pt(swing * hl * 0.72 - swing * headLen, -headLen * 0.7);
-      emitLine('STAIRS', a0[0], a0[1], a1[0], a1[1]);
-      emitLine('STAIRS', a1[0], a1[1], h1[0], h1[1]);
-      emitLine('STAIRS', a1[0], a1[1], h2[0], h2[1]);
-
-      const lbl = pt(-swing * hl * 0.22, 0);
-      emitText('STAIRS', lbl[0], lbl[1], 'UP');
-      continue;
-    }
-
-    const width = sym.width || (sym.kind === 'door' ? 0.9 : 1.2);
-    const half = width * 0.5;
-    const nx = -uy * swing;
-    const ny = ux * swing;
-
-    const hx = sym.pos[0] - ux * half;
-    const hy = sym.pos[1] - uy * half;
-    const lx = sym.pos[0] + ux * half;
-    const ly = sym.pos[1] + uy * half;
-
-    if (sym.kind === 'archway') {
-      const jx = -uy * 0.08;
-      const jy = ux * 0.08;
-      emitLine('OPENINGS', hx - jx, hy - jy, hx + jx, hy + jy);
-      emitLine('OPENINGS', lx - jx, ly - jy, lx + jx, ly + jy);
-      emitLine('OPENINGS', hx, hy, lx, ly);
-    } else if (sym.kind === 'window') {
-      const px = -uy * 0.05;
-      const py = ux * 0.05;
-      emitLine('WINDOWS', hx - px, hy - py, lx - px, ly - py);
-      emitLine('WINDOWS', hx + px, hy + py, lx + px, ly + py);
-      emitLine('WINDOWS', hx, hy, lx, ly);
-    } else {
-      const tx = hx + nx * width;
-      const ty = hy + ny * width;
-      emitLine('DOORS', hx, hy, tx, ty);
-
-      // Compute CCW start/end angles in DXF Y-flipped coordinates
-      const normDeg = (deg) => ((deg % 360) + 360) % 360;
-      const aLatch = normDeg((Math.atan2(-(ly - hy), lx - hx) * 180) / Math.PI);
-      const aTip = normDeg((Math.atan2(-(ty - hy), tx - hx) * 180) / Math.PI);
-      const ccwSpan = normDeg(aTip - aLatch);
-      const startAngle = ccwSpan <= 180 ? aLatch : aTip;
-      const endAngle = ccwSpan <= 180 ? aTip : aLatch;
-
-      pushPair(0, 'ARC');
-      pushPair(8, 'DOORS');
-      pushPair(10, toX(hx));
-      pushPair(20, toY(hy));
+  let cursorX = 0;
+  for (let i = 0; i < floorList.length; i++) {
+    const f = floorList[i];
+    const b = getBoundsFallback(f);
+    const offsetX = i === 0 ? 0 : cursorX - b.minX;
+    emitFloorEntitiesDXF(f, { offsetX, units, scaleFactor, textHeight, pushPair });
+    if (floorList.length > 1) {
+      pushPair(0, 'TEXT');
+      pushPair(8, 'NOTES');
+      pushPair(10, ((b.minX + offsetX) * scaleFactor).toFixed(4));
+      pushPair(20, (-(b.minY - 0.8) * scaleFactor).toFixed(4));
       pushPair(30, 0);
-      pushPair(40, (width * scaleFactor).toFixed(4));
-      pushPair(50, startAngle.toFixed(2));
-      pushPair(51, endAngle.toFixed(2));
+      pushPair(40, (Number(textHeight) * 1.4).toFixed(4));
+      pushPair(1, String(f.name || `Floor ${i + 1}`));
     }
-  }
-
-  // Measurements
-  for (const m of measurements) {
-    emitLine('DIMENSIONS', m.p1[0], m.p1[1], m.p2[0], m.p2[1]);
-    emitText('DIMENSIONS', (m.p1[0] + m.p2[0]) * 0.5, (m.p1[1] + m.p2[1]) * 0.5, m.text);
-  }
-
-  // Rooms & Notes
-  for (const room of rooms) {
-    if (!room.centroid) continue;
-    emitText('ROOMS', room.centroid[0], room.centroid[1], `${room.displayName || room.name} (${formatArea(room.area, units)})`);
-  }
-  for (const n of textNotes) {
-    emitText('NOTES', n.pos[0], n.pos[1], n.text);
+    cursorX = (b.maxX + offsetX) + 3.0;
   }
 
   pushPair(0, 'ENDSEC');
   pushPair(0, 'EOF');
 
   return out.join('\n');
-}
-
-/**
- * Triggers a client-side file save for SVG or DXF text exports.
- */
-export async function saveTextFile(content, fileName, mimeType, description, extension) {
-  const blob = new Blob([content], { type: mimeType });
-
-  if ('showSaveFilePicker' in window) {
-    try {
-      const handle = await window.showSaveFilePicker({
-        suggestedName: fileName,
-        types: [{ description, accept: { [mimeType]: [extension] } }],
-      });
-      const writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return { success: true, method: 'filesystem' };
-    } catch (err) {
-      if (err.name === 'AbortError') return { success: false, cancelled: true };
-    }
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  return { success: true, method: 'download' };
 }
 
 /**
@@ -473,30 +403,11 @@ export async function exportSVGElementToPNG(svgElement, fileName = 'floorplan.pn
       canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encoding failed.'))), 'image/png');
     });
 
-    if ('showSaveFilePicker' in window) {
-      try {
-        const handle = await window.showSaveFilePicker({
-          suggestedName: fileName,
-          types: [{ description: 'PNG Image', accept: { 'image/png': ['.png'] } }],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(pngBlob);
-        await writable.close();
-        return { success: true, method: 'filesystem' };
-      } catch (err) {
-        if (err.name === 'AbortError') return { success: false, cancelled: true };
-      }
-    }
-
-    const url = URL.createObjectURL(pngBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    return { success: true, method: 'download' };
+    return await saveBlobFile(pngBlob, fileName, {
+      mimeType: 'image/png',
+      description: 'PNG Image',
+      extension: '.png',
+    });
   } finally {
     URL.revokeObjectURL(svgUrl);
   }

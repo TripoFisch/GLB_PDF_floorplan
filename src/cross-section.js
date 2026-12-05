@@ -1,9 +1,15 @@
-// Cross-section extraction: slices 3D meshes at a given height to produce 2D wall segments
+// Cross-section extraction: slices 3D meshes at single or multiple heights to produce clean 2D wall segments
 import * as THREE from 'three';
 import { MeshBVH, INTERSECTED, NOT_INTERSECTED } from 'three-mesh-bvh';
 import { simplifyWallSegments } from './utils/geometry.js';
 
 const BVH_TRIANGLE_THRESHOLD = 2000;
+const CELL_OFFSET = 0x2000000;
+const CELL_STRIDE = 0x4000000;
+
+function cellKey(cx, cy) {
+  return (cx + CELL_OFFSET) * CELL_STRIDE + (cy + CELL_OFFSET);
+}
 
 /**
  * Computes and caches per-mesh world axis bounds when missing.
@@ -68,7 +74,7 @@ function getOrBuildBVH(mesh) {
  * @param {Array<[[number, number], [number, number]]>} segments
  * @returns {{ minX: number, minY: number, maxX: number, maxY: number }}
  */
-function computeSegmentsBounds(segments) {
+export function computeSegmentsBounds(segments) {
   if (!segments || segments.length === 0) {
     return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   }
@@ -91,7 +97,7 @@ function computeSegmentsBounds(segments) {
  * Extracts a 2D cross-section from an array of 3D meshes by slicing at a given height.
  * Uses MeshBVH acceleration for large meshes, per-mesh bounds culling, and optional wall simplification.
  *
- * @param {Array<{positions: Float32Array, normals?: Float32Array, indices: Uint32Array|Uint16Array, bounds?: Object}>} meshes
+ * @param {Array<{positions: Float32Array, indices: Uint32Array|Uint16Array, bounds?: Object}>} meshes
  * @param {number} sliceHeight - The height at which to slice the meshes.
  * @param {string} upAxis - The up axis string ('+y', '-y', '+z', '-z', '+x', '-x').
  * @param {{ simplifyEpsilon?: number }} [options]
@@ -242,5 +248,114 @@ export function extractCrossSection(meshes, sliceHeight, upAxis, options = {}) {
   return {
     segments: rawSegments,
     bounds: { minX, minY, maxX, maxY },
+  };
+}
+
+/**
+ * Multi-slice furniture filter: slices the 3D scan at several heights above the floor
+ * (default 0.85 m, 1.30 m, 1.75 m) and retains only wall segments that persist across
+ * at least `minConsensus` heights in a 2D occupancy grid.
+ * Filters out low furniture (tables, beds, sofas) and isolated upper fixtures while keeping
+ * full-height architectural walls intact.
+ *
+ * @param {Array} meshes
+ * @param {number} floorHeight - Raw floor elevation along upAxis
+ * @param {string} upAxis
+ * @param {{ offsets?: number[], minConsensus?: number, cellSize?: number, simplifyEpsilon?: number }} [options]
+ * @returns {{ segments: Array<[[number, number], [number, number]]>, bounds: {minX: number, minY: number, maxX: number, maxY: number}, sliceCount: number, filteredCount: number }}
+ */
+export function extractMultiSliceCrossSection(meshes, floorHeight, upAxis, options = {}) {
+  const offsets = Array.isArray(options.offsets) && options.offsets.length >= 2
+    ? options.offsets
+    : [0.85, 1.3, 1.75];
+  const minConsensus = Math.max(2, Math.min(offsets.length, options.minConsensus || 2));
+  const cellSize = options.cellSize > 0 ? options.cellSize : 0.12;
+  const invCell = 1 / cellSize;
+  const sign = upAxis.startsWith('-') ? -1 : 1;
+
+  // Slice raw segments at each height
+  const slices = offsets.map((off) =>
+    extractCrossSection(meshes, floorHeight + sign * off, upAxis, { simplifyEpsilon: 0 }).segments
+  );
+
+  // Build per-cell bitmask of which slice indices occupy each 2D cell (with 1-cell dilation for slight wall lean)
+  const cellMasks = new Map();
+  for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+    const bit = 1 << sIdx;
+    const segs = slices[sIdx];
+    for (let i = 0; i < segs.length; i++) {
+      const [a, b] = segs[i];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      const steps = Math.max(1, Math.ceil(len * invCell * 2));
+      for (let k = 0; k <= steps; k++) {
+        const t = k / steps;
+        const cx = Math.floor((a[0] + dx * t) * invCell);
+        const cy = Math.floor((a[1] + dy * t) * invCell);
+        for (let ox = -1; ox <= 1; ox++) {
+          for (let oy = -1; oy <= 1; oy++) {
+            const key = cellKey(cx + ox, cy + oy);
+            cellMasks.set(key, (cellMasks.get(key) || 0) | bit);
+          }
+        }
+      }
+    }
+  }
+
+  const popcount = (mask) => {
+    let n = mask;
+    let c = 0;
+    while (n) {
+      n &= n - 1;
+      c++;
+    }
+    return c;
+  };
+
+  // Use middle slice as primary geometric source (cleanest door/window height); fallback to richest slice if empty
+  let primaryIdx = Math.floor(slices.length / 2);
+  if (slices[primaryIdx].length === 0) {
+    for (let i = 0; i < slices.length; i++) {
+      if (slices[i].length > slices[primaryIdx].length) primaryIdx = i;
+    }
+  }
+
+  const primarySegs = slices[primaryIdx];
+  const kept = [];
+  for (let i = 0; i < primarySegs.length; i++) {
+    const seg = primarySegs[i];
+    const [a, b] = seg;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    const samples = Math.max(2, Math.ceil(len * invCell * 2));
+    let consensusHits = 0;
+
+    for (let k = 0; k <= samples; k++) {
+      const t = k / samples;
+      const cx = Math.floor((a[0] + dx * t) * invCell);
+      const cy = Math.floor((a[1] + dy * t) * invCell);
+      const mask = cellMasks.get(cellKey(cx, cy)) || 0;
+      if (popcount(mask) >= minConsensus) {
+        consensusHits++;
+      }
+    }
+
+    if (consensusHits * 2 >= samples + 1) {
+      kept.push(seg);
+    }
+  }
+
+  const simplifyEpsilon = typeof options.simplifyEpsilon === 'number' ? options.simplifyEpsilon : 0;
+  const finalSegs = simplifyEpsilon > 0
+    ? simplifyWallSegments(kept, { simplifyEpsilon })
+    : kept;
+
+  return {
+    segments: finalSegs,
+    bounds: computeSegmentsBounds(finalSegs),
+    sliceCount: slices.length,
+    filteredCount: Math.max(0, primarySegs.length - kept.length),
   };
 }

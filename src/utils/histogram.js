@@ -1,5 +1,6 @@
 /**
  * 1D Histogram utility functions
+ * Uses integer bin indices internally to eliminate floating-point key drift.
  */
 
 const roundBin = (value) => {
@@ -8,21 +9,39 @@ const roundBin = (value) => {
 };
 
 /**
+ * Converts an integer-indexed bin map into a float-keyed histogram Map.
+ * @param {Map<number, number>} indexMap
+ * @param {number} binSize
+ * @returns {Map<number, number>}
+ */
+export function indexBinsToHistogram(indexMap, binSize) {
+  const histogram = new Map();
+  for (const [binIdx, weight] of indexMap.entries()) {
+    histogram.set(roundBin(binIdx * binSize), weight);
+  }
+  return histogram;
+}
+
+/**
  * Builds a histogram from numeric values with normalized bin keys to prevent float drift.
  * @param {number[]} values Array of numeric values
  * @param {number} binSize Size of each bin
- * @returns {Map<number, number>} Map of bin start to count
+ * @param {number[]|null} [weights=null] Optional per-value weights (defaults to 1 each)
+ * @returns {Map<number, number>} Map of bin start to count/weight
  */
-export function buildHistogram(values, binSize) {
+export function buildHistogram(values, binSize, weights = null) {
   const histogram = new Map();
   if (!values || values.length === 0 || !(binSize > 0)) return histogram;
 
   const invBinSize = 1 / binSize;
+  const idxMap = new Map();
   for (let i = 0; i < values.length; i++) {
-    const bin = roundBin(Math.floor(values[i] * invBinSize) * binSize);
-    histogram.set(bin, (histogram.get(bin) || 0) + 1);
+    const binIdx = Math.floor(values[i] * invBinSize);
+    const w = weights ? weights[i] : 1;
+    idxMap.set(binIdx, (idxMap.get(binIdx) || 0) + w);
   }
-  return histogram;
+
+  return indexBinsToHistogram(idxMap, binSize);
 }
 
 /**
@@ -33,10 +52,13 @@ export function buildHistogram(values, binSize) {
  * @returns {Array<{bin: number, count: number, value: number}>} Sorted array of peaks by bin value
  */
 export function findPeaks(histogram, minCount, minSeparation) {
-  const entries = Array.from(histogram.entries())
-    .map(([bin, count]) => ({ bin, count, value: bin }))
-    .filter((entry) => entry.count >= minCount)
-    .sort((a, b) => b.count - a.count);
+  const entries = [];
+  for (const [bin, count] of histogram.entries()) {
+    if (count >= minCount) {
+      entries.push({ bin, count, value: bin });
+    }
+  }
+  entries.sort((a, b) => b.count - a.count);
 
   const peaks = [];
 
@@ -84,20 +106,25 @@ export function smoothHistogram(histogram, windowSize, explicitBinSize = null) {
     }
   }
 
+  // Re-index into integer bins for O(1) drift-free neighbor lookups
+  const invBinSize = 1 / binSize;
+  const idxMap = new Map();
+  const binIndices = new Array(bins.length);
+  for (let i = 0; i < bins.length; i++) {
+    const idx = Math.round(bins[i] * invBinSize);
+    binIndices[i] = idx;
+    idxMap.set(idx, histogram.get(bins[i]));
+  }
+
   const windowSpan = windowSize * 2 + 1;
   for (let bIdx = 0; bIdx < bins.length; bIdx++) {
-    const bin = bins[bIdx];
+    const idx = binIndices[bIdx];
     let sum = 0;
-
-    for (let i = -windowSize; i <= windowSize; i++) {
-      const neighborBin = roundBin(bin + i * binSize);
-      const val = histogram.get(neighborBin);
-      if (val !== undefined) {
-        sum += val;
-      }
+    for (let d = -windowSize; d <= windowSize; d++) {
+      const val = idxMap.get(idx + d);
+      if (val !== undefined) sum += val;
     }
-
-    smoothed.set(bin, sum / windowSpan);
+    smoothed.set(bins[bIdx], sum / windowSpan);
   }
 
   return smoothed;

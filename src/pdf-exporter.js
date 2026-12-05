@@ -3,7 +3,10 @@
  * Uses jsPDF for traditional black/white architectural drawing output.
  */
 import { jsPDF } from 'jspdf';
-import { formatDistance, formatArea, pointInPolygon } from './utils/geometry.js';
+import { formatDistance, formatArea } from './utils/geometry.js';
+import { computeSymbolGeometry } from './utils/symbol-geometry.js';
+import { saveBlobFile } from './utils/file-save.js';
+import { resolveRoomLabels } from './room-detector.js';
 import {
   PAPER_SIZES,
   getPaperDimensions,
@@ -25,25 +28,11 @@ export {
 /**
  * Draw an architectural door, window, archway, or stairs symbol onto jsPDF.
  */
-function drawPDFSymbol(doc, sym, toPage, mmPerMeter) {
-  const angle = sym.angle || 0;
-  const swing = sym.swing === -1 ? -1 : 1;
-  const ux = Math.cos(angle);
-  const uy = Math.sin(angle);
+function drawPDFSymbol(doc, sym, toPage) {
+  const g = computeSymbolGeometry(sym);
 
-  if (sym.kind === 'stairs') {
-    const width = sym.width || 1.0;
-    const length = sym.length || 2.8;
-    const hw = width * 0.5;
-    const hl = length * 0.5;
-    const vx = -uy;
-    const vy = ux;
-    const pt = (u, v) => toPage(sym.pos[0] + ux * u + vx * v, sym.pos[1] + uy * u + vy * v);
-
-    const c1 = pt(-hl, -hw);
-    const c2 = pt(hl, -hw);
-    const c3 = pt(hl, hw);
-    const c4 = pt(-hl, hw);
+  if (g.kind === 'stairs') {
+    const [c1, c2, c3, c4] = g.corners.map(([x, y]) => toPage(x, y));
 
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(15, 23, 42);
@@ -55,57 +44,48 @@ function drawPDFSymbol(doc, sym, toPage, mmPerMeter) {
     doc.close();
     doc.fillStroke();
 
-    const numTreads = Math.max(4, Math.min(18, Math.round(length / 0.28)));
     doc.setDrawColor(100, 116, 139);
     doc.setLineWidth(0.2);
-    for (let t = 1; t < numTreads; t++) {
-      const f = -hl + (t / numTreads) * length;
-      const t1 = pt(f, -hw);
-      const t2 = pt(f, hw);
+    for (const [a, b] of g.treads) {
+      const t1 = toPage(a[0], a[1]);
+      const t2 = toPage(b[0], b[1]);
       doc.line(t1.x, t1.y, t2.x, t2.y);
     }
 
-    const a0 = pt(-swing * hl * 0.72, 0);
-    const a1 = pt(swing * hl * 0.72, 0);
-    const headLen = Math.min(0.24, width * 0.28);
-    const h1 = pt(swing * hl * 0.72 - swing * headLen, headLen * 0.7);
-    const h2 = pt(swing * hl * 0.72 - swing * headLen, -headLen * 0.7);
-
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.35);
+    const [a0, a1] = g.arrowShaft.map(([x, y]) => toPage(x, y));
     doc.line(a0.x, a0.y, a1.x, a1.y);
-    doc.line(a1.x, a1.y, h1.x, h1.y);
-    doc.line(a1.x, a1.y, h2.x, h2.y);
+    for (const [ha, hb] of g.arrowHeads) {
+      const pA = toPage(ha[0], ha[1]);
+      const pB = toPage(hb[0], hb[1]);
+      doc.line(pA.x, pA.y, pB.x, pB.y);
+    }
 
-    const lblPt = pt(-swing * hl * 0.22, 0);
+    const lblPt = toPage(g.labelPos[0], g.labelPos[1]);
     doc.setFontSize(5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text('UP', lblPt.x, lblPt.y + 0.8, { align: 'center' });
+    doc.text(g.label, lblPt.x, lblPt.y + 0.8, { align: 'center' });
     return;
   }
 
-  const width = sym.width || (sym.kind === 'door' ? 0.9 : 1.2);
-  const half = width * 0.5;
-  const nx = -uy * swing;
-  const ny = ux * swing;
-
-  const pStart = toPage(sym.pos[0] - ux * half, sym.pos[1] - uy * half);
-  const pEnd = toPage(sym.pos[0] + ux * half, sym.pos[1] + uy * half);
+  const pStart = toPage(g.p1[0], g.p1[1]);
+  const pEnd = toPage(g.p2[0], g.p2[1]);
 
   // Break the underlying wall with white gap
   doc.setDrawColor(255, 255, 255);
   doc.setLineWidth(1.1);
   doc.line(pStart.x, pStart.y, pEnd.x, pEnd.y);
 
-  if (sym.kind === 'archway') {
-    const jamb = Math.max(0.8, 0.09 * mmPerMeter);
-    const jx = -uy * jamb;
-    const jy = ux * jamb;
+  if (g.kind === 'archway') {
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.35);
-    doc.line(pStart.x - jx, pStart.y - jy, pStart.x + jx, pStart.y + jy);
-    doc.line(pEnd.x - jx, pEnd.y - jy, pEnd.x + jx, pEnd.y + jy);
+    for (const [ja, jb] of g.jambs) {
+      const pa = toPage(ja[0], ja[1]);
+      const pb = toPage(jb[0], jb[1]);
+      doc.line(pa.x, pa.y, pb.x, pb.y);
+    }
     doc.setDrawColor(100, 116, 139);
     doc.setLineWidth(0.2);
     doc.setLineDashPattern([1.2, 1.0], 0);
@@ -114,48 +94,31 @@ function drawPDFSymbol(doc, sym, toPage, mmPerMeter) {
     return;
   }
 
-  if (sym.kind === 'window') {
-    const thick = Math.max(0.6, 0.08 * mmPerMeter);
-    const px = -uy * (thick * 0.5);
-    const py = ux * (thick * 0.5);
-
+  if (g.kind === 'window') {
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.25);
-    doc.line(pStart.x - px, pStart.y - py, pEnd.x - px, pEnd.y - py);
-    doc.line(pStart.x + px, pStart.y + py, pEnd.x + px, pEnd.y + py);
-    doc.line(pStart.x - px, pStart.y - py, pStart.x + px, pStart.y + py);
-    doc.line(pEnd.x - px, pEnd.y - py, pEnd.x + px, pEnd.y + py);
+    for (const [fa, fb] of [...g.frames, ...g.endCaps]) {
+      const pa = toPage(fa[0], fa[1]);
+      const pb = toPage(fb[0], fb[1]);
+      doc.line(pa.x, pa.y, pb.x, pb.y);
+    }
     doc.setDrawColor(59, 130, 246);
     doc.setLineWidth(0.2);
     doc.line(pStart.x, pStart.y, pEnd.x, pEnd.y);
     return;
   }
 
-  // Door: leaf from hinge (pStart) perpendicular by width, plus 90-deg swing arc
-  const tipWorld = [
-    sym.pos[0] - ux * half + nx * width,
-    sym.pos[1] - uy * half + ny * width,
-  ];
-  const pTip = toPage(tipWorld[0], tipWorld[1]);
-
+  // Door leaf + quarter-circle swing arc
+  const pTip = toPage(g.tip[0], g.tip[1]);
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.45);
   doc.line(pStart.x, pStart.y, pTip.x, pTip.y);
 
-  // Quarter-circle arc polyline
   doc.setDrawColor(100, 116, 139);
   doc.setLineWidth(0.2);
-  const steps = 12;
-  const hingeWorldX = sym.pos[0] - ux * half;
-  const hingeWorldY = sym.pos[1] - uy * half;
-  let prevPt = pTip;
-  for (let s = 1; s <= steps; s++) {
-    const t = (s / steps) * (Math.PI / 2);
-    const wx = hingeWorldX + (nx * Math.cos(t) + ux * Math.sin(t)) * width;
-    const wy = hingeWorldY + (ny * Math.cos(t) + uy * Math.sin(t)) * width;
-    const pt = toPage(wx, wy);
-    doc.line(prevPt.x, prevPt.y, pt.x, pt.y);
-    prevPt = pt;
+  const arcPts = g.arc.samplePoints(12).map(([x, y]) => toPage(x, y));
+  for (let s = 1; s < arcPts.length; s++) {
+    doc.line(arcPts[s - 1].x, arcPts[s - 1].y, arcPts[s].x, arcPts[s].y);
   }
 }
 
@@ -165,9 +128,11 @@ function drawPDFSymbol(doc, sym, toPage, mmPerMeter) {
 function drawPDFNorthArrow(doc, cx, cy, northAngle = 0) {
   const r = 6;
   const rad = (northAngle * Math.PI) / 180;
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
   const rot = (lx, ly) => ({
-    x: cx + lx * Math.cos(rad) - ly * Math.sin(rad),
-    y: cy + lx * Math.sin(rad) + ly * Math.cos(rad),
+    x: cx + lx * cosR - ly * sinR,
+    y: cy + lx * sinR + ly * cosR,
   });
 
   doc.setDrawColor(15, 23, 42);
@@ -200,11 +165,11 @@ function drawPDFNorthArrow(doc, cx, cy, northAngle = 0) {
 /**
  * Draw a Room Schedule table column on the right side of the sheet.
  */
-function drawPDFRoomSchedule(doc, rooms, textNotes, x, y, width, maxHeight, units) {
+function drawPDFRoomSchedule(doc, labeledRooms, x, y, width, maxHeight, units) {
   const rowH = 5.5;
   const headerH = 7;
   const maxRows = Math.max(1, Math.floor((maxHeight - headerH - rowH - 2) / rowH));
-  const visibleRooms = rooms.slice(0, maxRows);
+  const visibleRooms = labeledRooms.slice(0, maxRows);
   const totalH = headerH + visibleRooms.length * rowH + rowH;
 
   doc.setDrawColor(15, 23, 42);
@@ -225,10 +190,7 @@ function drawPDFRoomSchedule(doc, rooms, textNotes, x, y, width, maxHeight, unit
   doc.setFontSize(5.5);
 
   visibleRooms.forEach((room) => {
-    const labelNote = textNotes.find(
-      (n) => Array.isArray(n.pos) && n.text && n.text.trim() && room.polygon && pointInPolygon(n.pos, room.polygon)
-    );
-    const rawName = labelNote ? labelNote.text.trim() : (room.displayName || room.name || 'Room');
+    const rawName = room.displayName || room.name || 'Room';
     const name = rawName.length > 16 ? `${rawName.slice(0, 15)}…` : rawName;
     const areaStr = formatArea(room.area, units);
 
@@ -242,32 +204,20 @@ function drawPDFRoomSchedule(doc, rooms, textNotes, x, y, width, maxHeight, unit
     cy += rowH;
   });
 
-  const totalArea = rooms.reduce((sum, r) => sum + (r.area || 0), 0);
+  const totalArea = labeledRooms.reduce((sum, r) => sum + (r.area || 0), 0);
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.25);
   doc.line(x, cy, x + width, cy);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6);
   doc.setTextColor(15, 23, 42);
-  doc.text(`TOTAL (${rooms.length})`, x + 2.5, cy + 3.9);
+  doc.text(`TOTAL (${labeledRooms.length})`, x + 2.5, cy + 3.9);
   doc.text(formatArea(totalArea, units), x + width - 2.5, cy + 3.9, { align: 'right' });
 }
 
 /**
  * Export floor plan data to a professional architectural blueprint PDF
  * @param {Object} options
- * @param {string} options.projectName - Project/file name
- * @param {string} options.paperSize - 'a4' | 'a3' | 'letter' | 'tabloid'
- * @param {'landscape'|'portrait'} [options.orientation='landscape']
- * @param {number|'auto'} options.scale - Scale denominator (e.g., 48, 50, 100) or 'auto'
- * @param {Array<Object>} options.floors - Array of floor data objects
- * @param {'imperial'|'metric'} [options.units='imperial'] - Unit formatting
- * @param {boolean} [options.showRooms=true] - Render room fills & labels
- * @param {boolean} [options.showNorth=true] - Render North arrow
- * @param {number} [options.northAngle=0] - North arrow angle in degrees
- * @param {boolean} [options.includeRoomSchedule=false] - Draw Room Schedule table on sheet
- * @param {Object} [options.metadata] - Optional { client, address, author, sheetNumber }
- * @param {string} [options.fileName] - Output filename
  * @returns {{ doc: jsPDF, fileName: string }}
  */
 export function exportPDF(options) {
@@ -282,6 +232,7 @@ export function exportPDF(options) {
     showNorth = true,
     northAngle = 0,
     includeRoomSchedule = false,
+    wallThickness = 0,
     metadata = {},
     fileName = 'floorplan.pdf',
   } = options;
@@ -303,7 +254,10 @@ export function exportPDF(options) {
     const { walls = [], bounds, rooms = [], symbols = [] } = floor;
     if (!bounds) continue;
 
-    const hasSchedule = Boolean(includeRoomSchedule && rooms.length > 0);
+    const textNotes = floor.textNotes || [];
+    const labeledRooms = resolveRoomLabels(rooms, textNotes);
+
+    const hasSchedule = Boolean(includeRoomSchedule && labeledRooms.length > 0);
     const scheduleWidth = 58;
     const scheduleGap = 4;
     const margin = hasSchedule
@@ -338,15 +292,15 @@ export function exportPDF(options) {
     doc.rect(baseMargin.left - 5, baseMargin.top - 5, outerWidth + 10, outerHeight + 10);
 
     // === Room fills ===
-    if (showRooms && rooms.length > 0) {
+    if (showRooms && labeledRooms.length > 0) {
       const fills = [
         [241, 245, 249],
         [236, 253, 245],
         [245, 243, 255],
         [255, 251, 235],
       ];
-      for (let rIdx = 0; rIdx < rooms.length; rIdx++) {
-        const room = rooms[rIdx];
+      for (let rIdx = 0; rIdx < labeledRooms.length; rIdx++) {
+        const room = labeledRooms[rIdx];
         if (!room.polygon || room.polygon.length < 3) continue;
         const c = fills[rIdx % fills.length];
         doc.setFillColor(c[0], c[1], c[2]);
@@ -361,9 +315,10 @@ export function exportPDF(options) {
       }
     }
 
-    // === Draw walls ===
+    // === Draw walls (single-line or architectural poche thickness) ===
+    const wallWidthMm = wallThickness > 0 ? Math.max(0.6, Math.min(3.5, wallThickness * mmPerMeter)) : 0.6;
     doc.setDrawColor(0, 0, 0);
-    doc.setLineWidth(0.6);
+    doc.setLineWidth(wallWidthMm);
 
     for (const seg of walls) {
       const p1 = toPage(seg[0][0], seg[0][1]);
@@ -371,30 +326,27 @@ export function exportPDF(options) {
       doc.line(p1.x, p1.y, p2.x, p2.y);
     }
 
-    // === Draw doors & windows ===
+    // === Draw doors, windows, archways & stairs ===
     for (const sym of symbols) {
-      drawPDFSymbol(doc, sym, toPage, mmPerMeter);
+      drawPDFSymbol(doc, sym, toPage);
     }
 
     // === Room labels & areas ===
-    if (showRooms && rooms.length > 0) {
-      const textNotes = floor.textNotes || [];
-      for (const room of rooms) {
-        if (!room.centroid) continue;
-        const center = toPage(room.centroid[0], room.centroid[1]);
-        const hasManualNote = textNotes.some(
-          (n) => Array.isArray(n.pos) && n.text && n.text.trim() && room.polygon && pointInPolygon(n.pos, room.polygon)
-        );
-        if (!hasManualNote) {
+    if (showRooms && labeledRooms.length > 0) {
+      for (const room of labeledRooms) {
+        const anchor = room.interiorPoint || room.centroid;
+        if (!anchor) continue;
+        const center = toPage(anchor[0], anchor[1]);
+        if (!room.hasManualNote) {
           doc.setFontSize(7.5);
           doc.setFont('helvetica', 'bold');
           doc.setTextColor(30, 41, 59);
-          doc.text(room.displayName || room.name || 'Room', center.x, center.y - 1.2, { align: 'center' });
+          doc.text(room.displayName, center.x, center.y - 1.2, { align: 'center' });
         }
         doc.setFontSize(6.5);
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(100, 116, 139);
-        doc.text(formatArea(room.area, units), center.x, hasManualNote ? center.y + 4.0 : center.y + 2.4, { align: 'center' });
+        doc.text(formatArea(room.area, units), center.x, room.hasManualNote ? center.y + 4.0 : center.y + 2.4, { align: 'center' });
       }
     }
 
@@ -443,12 +395,12 @@ export function exportPDF(options) {
     }
 
     // === Custom user text notes ===
-    if (floor.textNotes && floor.textNotes.length > 0) {
+    if (textNotes.length > 0) {
       doc.setFontSize(8);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(30, 41, 59);
 
-      for (const note of floor.textNotes) {
+      for (const note of textNotes) {
         const pt = toPage(note.pos[0], note.pos[1]);
         doc.text(note.text, pt.x, pt.y, { align: 'center' });
       }
@@ -457,7 +409,7 @@ export function exportPDF(options) {
     // === Room Schedule Table ===
     if (hasSchedule) {
       const schedX = paper.width - baseMargin.right - scheduleWidth + 2;
-      drawPDFRoomSchedule(doc, rooms, floor.textNotes || [], schedX, baseMargin.top, scheduleWidth - 2, outerHeight - 10, units);
+      drawPDFRoomSchedule(doc, labeledRooms, schedX, baseMargin.top, scheduleWidth - 2, outerHeight - 10, units);
     }
 
     // === North Arrow ===
@@ -485,9 +437,9 @@ export function exportPDF(options) {
     doc.setFont('helvetica', 'bold');
     doc.text(projectName, tbX + 5, tbY + 7);
 
-    const totalArea = rooms.reduce((sum, r) => sum + (r.area || 0), 0);
-    const floorSubtitle = rooms.length > 0
-      ? `${floor.name || `Floor ${i + 1}`} · ${rooms.length} ${rooms.length === 1 ? 'room' : 'rooms'} · ${formatArea(totalArea, units)}`
+    const totalArea = labeledRooms.reduce((sum, r) => sum + (r.area || 0), 0);
+    const floorSubtitle = labeledRooms.length > 0
+      ? `${floor.name || `Floor ${i + 1}`} · ${labeledRooms.length} ${labeledRooms.length === 1 ? 'room' : 'rooms'} · ${formatArea(totalArea, units)}`
       : (floor.name || `Floor ${i + 1}`);
 
     doc.setFontSize(8);
@@ -519,15 +471,27 @@ export function exportPDF(options) {
       doc.text(`Drawn by: ${metadata.author}`, tbX + tbWidth * 0.5 + 4, tbY + 17.5);
     }
 
+    // Optional custom logo in right title block cell
+    let rightTextX = tbX + tbWidth * 0.75 + 4;
+    if (metadata?.logoDataUrl && typeof metadata.logoDataUrl === 'string' && metadata.logoDataUrl.startsWith('data:image/')) {
+      try {
+        const imgType = metadata.logoDataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+        doc.addImage(metadata.logoDataUrl, imgType, rightTextX, tbY + 2.5, 14, 14);
+        rightTextX += 16.5;
+      } catch {
+        // Ignore invalid/corrupt logo payloads cleanly
+      }
+    }
+
     doc.setFontSize(7);
     doc.setTextColor(100, 100, 100);
     const rightHeader = metadata?.sheetNumber
       ? `Sheet ${metadata.sheetNumber}`
       : 'Bay Scallop · FloorPlan Extractor';
-    doc.text(rightHeader, tbX + tbWidth * 0.75 + 4, tbY + 7);
-    doc.text(`Page ${i + 1} of ${floors.length}`, tbX + tbWidth * 0.75 + 4, tbY + 12.5);
+    doc.text(rightHeader, rightTextX, tbY + 7);
+    doc.text(`Page ${i + 1} of ${floors.length}`, rightTextX, tbY + 12.5);
     if (metadata?.sheetNumber) {
-      doc.text('Bay Scallop Extractor', tbX + tbWidth * 0.75 + 4, tbY + 17.5);
+      doc.text('Bay Scallop Extractor', rightTextX, tbY + 17.5);
     }
 
     // === Exact Unit-Accurate Scale Bar ===
@@ -565,29 +529,10 @@ export function exportPDF(options) {
  * @param {string} fileName - Suggested file name
  */
 export async function savePDF(doc, fileName) {
-  if ('showSaveFilePicker' in window) {
-    try {
-      const handle = await window.showSaveFilePicker({
-        suggestedName: fileName,
-        types: [
-          {
-            description: 'PDF Document',
-            accept: { 'application/pdf': ['.pdf'] },
-          },
-        ],
-      });
-      const writable = await handle.createWritable();
-      const pdfBlob = doc.output('blob');
-      await writable.write(pdfBlob);
-      await writable.close();
-      return { success: true, method: 'filesystem' };
-    } catch (err) {
-      if (err.name === 'AbortError') {
-        return { success: false, cancelled: true };
-      }
-    }
-  }
-
-  doc.save(fileName);
-  return { success: true, method: 'download' };
+  const pdfBlob = doc.output('blob');
+  return saveBlobFile(pdfBlob, fileName, {
+    mimeType: 'application/pdf',
+    description: 'PDF Document',
+    extension: '.pdf',
+  });
 }

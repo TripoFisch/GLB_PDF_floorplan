@@ -3,7 +3,9 @@
  * Renders an accurate vector preview matching PDF export output, or a helpful empty state.
  */
 import { getPaperDimensions, formatScaleLabel, computeBlueprintScale, computeScaleBar } from '../utils/blueprint-layout.js';
-import { formatDistance, formatArea, pointInPolygon } from '../utils/geometry.js';
+import { formatDistance, formatArea } from '../utils/geometry.js';
+import { computeSymbolGeometry } from '../utils/symbol-geometry.js';
+import { resolveRoomLabels } from '../room-detector.js';
 import { renderEmptyState } from './empty-states.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -21,15 +23,6 @@ function svgEl(tag, attrs = {}, textContent = null) {
 
 /**
  * Render the Step 4 blueprint preview SVG into `#export-preview`.
- * @param {HTMLElement} container
- * @param {Object} opts
- * @param {Object|null} opts.floor
- * @param {string} opts.projectName
- * @param {string} opts.paperSize
- * @param {'auto'|number|string} opts.scale
- * @param {'imperial'|'metric'} opts.units
- * @param {() => void} opts.onLoadSample
- * @param {() => void} opts.onGoToEditor
  */
 export function renderBlueprintPreview(container, opts) {
   if (!container) return;
@@ -45,6 +38,7 @@ export function renderBlueprintPreview(container, opts) {
     showNorth = true,
     northAngle = 0,
     includeRoomSchedule = false,
+    wallThickness = 0,
     metadata = {},
     pageIndex = 0,
     totalPages = 1,
@@ -78,11 +72,12 @@ export function renderBlueprintPreview(container, opts) {
   container.classList.remove('is-empty');
   container.innerHTML = '';
 
+  const labeledRooms = resolveRoomLabels(rooms, textNotes);
   const paper = getPaperDimensions(paperSize, orientation);
   container.style.aspectRatio = `${paper.width} / ${paper.height}`;
 
   const baseMargin = { top: 20, right: 20, bottom: 35, left: 20 };
-  const hasSchedule = Boolean(includeRoomSchedule && rooms.length > 0);
+  const hasSchedule = Boolean(includeRoomSchedule && labeledRooms.length > 0);
   const scheduleWidth = 58;
   const scheduleGap = 4;
   const margin = hasSchedule
@@ -118,10 +113,8 @@ export function renderBlueprintPreview(container, opts) {
     'aria-label': `Blueprint preview for ${projectName || 'Floor Plan'}`,
   });
 
-  // Paper background
   svg.appendChild(svgEl('rect', { x: 0, y: 0, width: paper.width, height: paper.height, fill: '#ffffff' }));
 
-  // Clip drawing region inside border so large custom scales stay neat
   const defs = svgEl('defs');
   const clip = svgEl('clipPath', { id: 'blueprint-draw-clip' });
   clip.appendChild(svgEl('rect', {
@@ -133,7 +126,6 @@ export function renderBlueprintPreview(container, opts) {
   defs.appendChild(clip);
   svg.appendChild(defs);
 
-  // Outer blueprint border
   svg.appendChild(svgEl('rect', {
     x: baseMargin.left - 5,
     y: baseMargin.top - 5,
@@ -147,9 +139,9 @@ export function renderBlueprintPreview(container, opts) {
   const drawingGroup = svgEl('g', { 'clip-path': 'url(#blueprint-draw-clip)' });
 
   // Room fills
-  if (showRooms && rooms.length > 0) {
+  if (showRooms && labeledRooms.length > 0) {
     const fills = ['#f1f5f9', '#ecfdf5', '#f5f3ff', '#fffbeb'];
-    rooms.forEach((room, rIdx) => {
+    labeledRooms.forEach((room, rIdx) => {
       if (!room.polygon || room.polygon.length < 3) return;
       const pts = room.polygon
         .map(([x, y]) => {
@@ -161,119 +153,94 @@ export function renderBlueprintPreview(container, opts) {
     });
   }
 
-  // Walls
-  for (const seg of walls) {
-    const p1 = toPage(seg[0][0], seg[0][1]);
-    const p2 = toPage(seg[1][0], seg[1][1]);
-    drawingGroup.appendChild(svgEl('line', {
-      x1: p1.x,
-      y1: p1.y,
-      x2: p2.x,
-      y2: p2.y,
+  // Walls (rendered as single combined <path> for faster DOM creation on dense scans)
+  const wallStrokeMm = wallThickness > 0 ? Math.max(0.7, Math.min(3.5, wallThickness * mmPerMeter)) : 0.7;
+  if (walls.length > 0) {
+    const dParts = new Array(walls.length);
+    for (let i = 0; i < walls.length; i++) {
+      const seg = walls[i];
+      const p1 = toPage(seg[0][0], seg[0][1]);
+      const p2 = toPage(seg[1][0], seg[1][1]);
+      dParts[i] = `M${p1.x.toFixed(2)} ${p1.y.toFixed(2)}L${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+    }
+    drawingGroup.appendChild(svgEl('path', {
+      d: dParts.join(''),
+      fill: 'none',
       stroke: '#0f172a',
-      'stroke-width': 0.7,
+      'stroke-width': wallStrokeMm,
       'stroke-linecap': 'round',
     }));
   }
 
-  // Doors, Windows, Archways & Stairs
+  // Doors, Windows, Archways & Stairs via unified symbol geometry
   for (const sym of symbols) {
-    const angle = sym.angle || 0;
-    const swing = sym.swing === -1 ? -1 : 1;
-    const ux = Math.cos(angle);
-    const uy = Math.sin(angle);
-
-    if (sym.kind === 'stairs') {
-      const width = sym.width || 1.0;
-      const length = sym.length || 2.8;
-      const hw = width * 0.5;
-      const hl = length * 0.5;
-      const vx = -uy;
-      const vy = ux;
-      const pt = (u, v) => toPage(sym.pos[0] + ux * u + vx * v, sym.pos[1] + uy * u + vy * v);
-
-      const corners = [pt(-hl, -hw), pt(hl, -hw), pt(hl, hw), pt(-hl, hw)];
+    const g = computeSymbolGeometry(sym);
+    if (g.kind === 'stairs') {
+      const corners = g.corners.map(([x, y]) => toPage(x, y));
       drawingGroup.appendChild(svgEl('polygon', {
         points: corners.map((c) => `${c.x},${c.y}`).join(' '),
         fill: '#ffffff', stroke: '#0f172a', 'stroke-width': 0.35,
       }));
-
-      const numTreads = Math.max(4, Math.min(18, Math.round(length / 0.28)));
-      for (let t = 1; t < numTreads; t++) {
-        const f = -hl + (t / numTreads) * length;
-        const t1 = pt(f, -hw);
-        const t2 = pt(f, hw);
-        drawingGroup.appendChild(svgEl('line', {
-          x1: t1.x, y1: t1.y, x2: t2.x, y2: t2.y,
-          stroke: '#64748b', 'stroke-width': 0.2,
-        }));
+      for (const [ta, tb] of g.treads) {
+        const t1 = toPage(ta[0], ta[1]);
+        const t2 = toPage(tb[0], tb[1]);
+        drawingGroup.appendChild(svgEl('line', { x1: t1.x, y1: t1.y, x2: t2.x, y2: t2.y, stroke: '#64748b', 'stroke-width': 0.2 }));
       }
-
-      const a0 = pt(-swing * hl * 0.72, 0);
-      const a1 = pt(swing * hl * 0.72, 0);
-      const headLen = Math.min(0.24, width * 0.28);
-      const h1 = pt(swing * hl * 0.72 - swing * headLen, headLen * 0.7);
-      const h2 = pt(swing * hl * 0.72 - swing * headLen, -headLen * 0.7);
-
+      const [a0, a1] = g.arrowShaft.map(([x, y]) => toPage(x, y));
       drawingGroup.appendChild(svgEl('line', { x1: a0.x, y1: a0.y, x2: a1.x, y2: a1.y, stroke: '#0f172a', 'stroke-width': 0.35 }));
-      drawingGroup.appendChild(svgEl('line', { x1: a1.x, y1: a1.y, x2: h1.x, y2: h1.y, stroke: '#0f172a', 'stroke-width': 0.35 }));
-      drawingGroup.appendChild(svgEl('line', { x1: a1.x, y1: a1.y, x2: h2.x, y2: h2.y, stroke: '#0f172a', 'stroke-width': 0.35 }));
-
-      const lblPt = pt(-swing * hl * 0.22, 0);
+      for (const [ha, hb] of g.arrowHeads) {
+        const pA = toPage(ha[0], ha[1]);
+        const pB = toPage(hb[0], hb[1]);
+        drawingGroup.appendChild(svgEl('line', { x1: pA.x, y1: pA.y, x2: pB.x, y2: pB.y, stroke: '#0f172a', 'stroke-width': 0.35 }));
+      }
+      const lblPt = toPage(g.labelPos[0], g.labelPos[1]);
       drawingGroup.appendChild(svgEl('text', {
         x: lblPt.x, y: lblPt.y,
         'text-anchor': 'middle', 'dominant-baseline': 'central',
         'font-size': 2.5, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a',
-      }, 'UP'));
+      }, g.label));
       continue;
     }
 
-    const width = sym.width || (sym.kind === 'door' ? 0.9 : 1.2);
-    const half = width * 0.5;
-    const nx = -uy * swing;
-    const ny = ux * swing;
-    const p1 = toPage(sym.pos[0] - ux * half, sym.pos[1] - uy * half);
-    const p2 = toPage(sym.pos[0] + ux * half, sym.pos[1] + uy * half);
-
+    const p1 = toPage(g.p1[0], g.p1[1]);
+    const p2 = toPage(g.p2[0], g.p2[1]);
     drawingGroup.appendChild(svgEl('line', {
       x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y,
-      stroke: '#ffffff', 'stroke-width': 1.2,
+      stroke: '#ffffff', 'stroke-width': Math.max(1.2, wallStrokeMm + 0.5),
     }));
 
-    if (sym.kind === 'archway') {
-      const jamb = Math.max(0.7, 0.08 * mmPerMeter);
-      const jx = -uy * jamb;
-      const jy = ux * jamb;
-      drawingGroup.appendChild(svgEl('line', { x1: p1.x - jx, y1: p1.y - jy, x2: p1.x + jx, y2: p1.y + jy, stroke: '#0f172a', 'stroke-width': 0.35 }));
-      drawingGroup.appendChild(svgEl('line', { x1: p2.x - jx, y1: p2.y - jy, x2: p2.x + jx, y2: p2.y + jy, stroke: '#0f172a', 'stroke-width': 0.35 }));
+    if (g.kind === 'archway') {
+      for (const [ja, jb] of g.jambs) {
+        const pa = toPage(ja[0], ja[1]);
+        const pb = toPage(jb[0], jb[1]);
+        drawingGroup.appendChild(svgEl('line', { x1: pa.x, y1: pa.y, x2: pb.x, y2: pb.y, stroke: '#0f172a', 'stroke-width': 0.35 }));
+      }
       drawingGroup.appendChild(svgEl('line', { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, stroke: '#64748b', 'stroke-width': 0.22, 'stroke-dasharray': '1.2 1' }));
-    } else if (sym.kind === 'window') {
-      const px = -uy * 0.35;
-      const py = ux * 0.35;
-      drawingGroup.appendChild(svgEl('line', { x1: p1.x - px, y1: p1.y - py, x2: p2.x - px, y2: p2.y - py, stroke: '#0f172a', 'stroke-width': 0.25 }));
-      drawingGroup.appendChild(svgEl('line', { x1: p1.x + px, y1: p1.y + py, x2: p2.x + px, y2: p2.y + py, stroke: '#0f172a', 'stroke-width': 0.25 }));
+    } else if (g.kind === 'window') {
+      for (const [fa, fb] of g.frames) {
+        const pa = toPage(fa[0], fa[1]);
+        const pb = toPage(fb[0], fb[1]);
+        drawingGroup.appendChild(svgEl('line', { x1: pa.x, y1: pa.y, x2: pb.x, y2: pb.y, stroke: '#0f172a', 'stroke-width': 0.25 }));
+      }
       drawingGroup.appendChild(svgEl('line', { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, stroke: '#2563eb', 'stroke-width': 0.2 }));
     } else {
-      const pTip = toPage(sym.pos[0] - ux * half + nx * width, sym.pos[1] - uy * half + ny * width);
-      const rMm = width * mmPerMeter;
-      const sweepFlag = swing === 1 ? 0 : 1;
+      const pTip = toPage(g.tip[0], g.tip[1]);
+      const rMm = g.width * mmPerMeter;
       drawingGroup.appendChild(svgEl('line', { x1: p1.x, y1: p1.y, x2: pTip.x, y2: pTip.y, stroke: '#0f172a', 'stroke-width': 0.45 }));
       drawingGroup.appendChild(svgEl('path', {
-        d: `M ${pTip.x} ${pTip.y} A ${rMm} ${rMm} 0 0 ${sweepFlag} ${p2.x} ${p2.y}`,
+        d: `M ${pTip.x} ${pTip.y} A ${rMm} ${rMm} 0 0 ${g.arc.sweepFlag} ${p2.x} ${p2.y}`,
         fill: 'none', stroke: '#64748b', 'stroke-width': 0.22, 'stroke-dasharray': '1.2 1',
       }));
     }
   }
 
   // Room labels & areas
-  if (showRooms && rooms.length > 0) {
-    for (const room of rooms) {
-      if (!room.centroid) continue;
-      const c = toPage(room.centroid[0], room.centroid[1]);
-      const hasManualNote = textNotes.some(
-        (n) => Array.isArray(n.pos) && n.text && n.text.trim() && room.polygon && pointInPolygon(n.pos, room.polygon)
-      );
-      if (!hasManualNote) {
+  if (showRooms && labeledRooms.length > 0) {
+    for (const room of labeledRooms) {
+      const anchor = room.interiorPoint || room.centroid;
+      if (!anchor) continue;
+      const c = toPage(anchor[0], anchor[1]);
+      if (!room.hasManualNote) {
         drawingGroup.appendChild(svgEl('text', {
           x: c.x,
           y: c.y - 1.2,
@@ -282,11 +249,11 @@ export function renderBlueprintPreview(container, opts) {
           'font-weight': 600,
           'font-family': 'sans-serif',
           fill: '#1e293b',
-        }, room.displayName || room.name || 'Room'));
+        }, room.displayName));
       }
       drawingGroup.appendChild(svgEl('text', {
         x: c.x,
-        y: hasManualNote ? c.y + 4.2 : c.y + 2.6,
+        y: room.hasManualNote ? c.y + 4.2 : c.y + 2.6,
         'text-anchor': 'middle',
         'font-size': 3.0,
         'font-family': 'sans-serif',
@@ -369,7 +336,7 @@ export function renderBlueprintPreview(container, opts) {
     const rowH = 5.5;
     const headerH = 7;
     const maxRows = Math.max(1, Math.floor((outerHeight - 10 - headerH - rowH - 2) / rowH));
-    const visibleRooms = rooms.slice(0, maxRows);
+    const visibleRooms = labeledRooms.slice(0, maxRows);
     const totalH = headerH + visibleRooms.length * rowH + rowH;
 
     svg.appendChild(svgEl('rect', { x: schedX, y: baseMargin.top, width: schedW, height: totalH, fill: '#f8fafc', stroke: '#0f172a', 'stroke-width': 0.35 }));
@@ -378,10 +345,7 @@ export function renderBlueprintPreview(container, opts) {
 
     let cy = baseMargin.top + headerH;
     visibleRooms.forEach((room) => {
-      const labelNote = textNotes.find(
-        (n) => Array.isArray(n.pos) && n.text && n.text.trim() && room.polygon && pointInPolygon(n.pos, room.polygon)
-      );
-      const rawName = labelNote ? labelNote.text.trim() : (room.displayName || room.name || 'Room');
+      const rawName = room.displayName || room.name || 'Room';
       const name = rawName.length > 16 ? `${rawName.slice(0, 15)}…` : rawName;
       svg.appendChild(svgEl('line', { x1: schedX, y1: cy, x2: schedX + schedW, y2: cy, stroke: '#cbd5e1', 'stroke-width': 0.2 }));
       svg.appendChild(svgEl('text', { x: schedX + 2.5, y: cy + 3.8, 'font-size': 2.8, 'font-family': 'sans-serif', fill: '#1e293b' }, name));
@@ -389,9 +353,9 @@ export function renderBlueprintPreview(container, opts) {
       cy += rowH;
     });
 
-    const totalAreaSched = rooms.reduce((sum, r) => sum + (r.area || 0), 0);
+    const totalAreaSched = labeledRooms.reduce((sum, r) => sum + (r.area || 0), 0);
     svg.appendChild(svgEl('line', { x1: schedX, y1: cy, x2: schedX + schedW, y2: cy, stroke: '#0f172a', 'stroke-width': 0.3 }));
-    svg.appendChild(svgEl('text', { x: schedX + 2.5, y: cy + 3.9, 'font-size': 2.9, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a' }, `TOTAL (${rooms.length})`));
+    svg.appendChild(svgEl('text', { x: schedX + 2.5, y: cy + 3.9, 'font-size': 2.9, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a' }, `TOTAL (${labeledRooms.length})`));
     svg.appendChild(svgEl('text', { x: schedX + schedW - 2.5, y: cy + 3.9, 'text-anchor': 'end', 'font-size': 2.9, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a' }, formatArea(totalAreaSched, units)));
   }
 
@@ -427,9 +391,9 @@ export function renderBlueprintPreview(container, opts) {
     fill: '#0f172a',
   }, projectName || 'Floor Plan'));
 
-  const totalArea = rooms.reduce((sum, r) => sum + (r.area || 0), 0);
-  const floorSubtitle = rooms.length > 0
-    ? `${floor?.name || 'Floor 1'} · ${rooms.length} ${rooms.length === 1 ? 'room' : 'rooms'} · ${formatArea(totalArea, units)}`
+  const totalArea = labeledRooms.reduce((sum, r) => sum + (r.area || 0), 0);
+  const floorSubtitle = labeledRooms.length > 0
+    ? `${floor?.name || 'Floor 1'} · ${labeledRooms.length} ${labeledRooms.length === 1 ? 'room' : 'rooms'} · ${formatArea(totalArea, units)}`
     : (floor?.name || 'Floor 1');
 
   svg.appendChild(svgEl('text', {
@@ -478,8 +442,21 @@ export function renderBlueprintPreview(container, opts) {
     }, `Drawn by: ${metadata.author}`));
   }
 
+  let rightTextX = tbX + tbWidth * 0.75 + 4;
+  if (metadata?.logoDataUrl && typeof metadata.logoDataUrl === 'string' && metadata.logoDataUrl.startsWith('data:image/')) {
+    svg.appendChild(svgEl('image', {
+      href: metadata.logoDataUrl,
+      x: rightTextX,
+      y: tbY + 2.5,
+      width: 14,
+      height: 14,
+      preserveAspectRatio: 'xMidYMid meet',
+    }));
+    rightTextX += 16.5;
+  }
+
   svg.appendChild(svgEl('text', {
-    x: tbX + tbWidth * 0.75 + 4,
+    x: rightTextX,
     y: tbY + 7,
     'font-size': 3.6,
     'font-family': 'sans-serif',
@@ -487,7 +464,7 @@ export function renderBlueprintPreview(container, opts) {
   }, metadata?.sheetNumber ? `Sheet ${metadata.sheetNumber}` : 'Bay Scallop Extractor'));
 
   svg.appendChild(svgEl('text', {
-    x: tbX + tbWidth * 0.75 + 4,
+    x: rightTextX,
     y: tbY + 12.5,
     'font-size': 3.6,
     'font-family': 'sans-serif',

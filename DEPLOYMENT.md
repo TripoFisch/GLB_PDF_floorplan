@@ -26,6 +26,6 @@ The supplied Dockerfile provides a standalone root deployment. Docker is optiona
 
 ## Validation
 
-All 63 unit and integration tests across 8 Vitest files (`tests/pipeline-e2e.test.js`, `tests/model-loader.test.js`, `tests/geometry.test.js`, `tests/detectors.test.js`, `tests/histogram.test.js`, `tests/plan-data-exporter.test.js`, `tests/vector-exporter.test.js`, and `tests/app-features.test.js`) pass, and `vite build` emits code-split chunks into `dist/` with no >500 kB chunk warnings.
+All 74 unit and integration tests across 9 Vitest files (`tests/pipeline-e2e.test.js`, `tests/model-loader.test.js`, `tests/geometry.test.js`, `tests/detectors.test.js`, `tests/histogram.test.js`, `tests/plan-data-exporter.test.js`, `tests/vector-exporter.test.js`, `tests/app-features.test.js`, and `tests/phase-upgrades.test.js`) pass, and `vite build` emits code-split chunks (including the background `mesh-worker` bundle) into `dist/` with no >500 kB chunk warnings.
 
 Check generated plans against the source model and real measurements before using them for construction. Automatic extraction depends on scan quality.

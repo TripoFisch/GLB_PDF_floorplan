@@ -1,5 +1,5 @@
 /**
- * Unit formatting helpers (Imperial & Metric)
+ * Unit formatting and parsing helpers (Imperial & Metric)
  */
 
 /**
@@ -49,4 +49,42 @@ export function formatArea(sqMeters, units = 'imperial') {
     return `${sqMeters.toFixed(1)} m²`;
   }
   return `${Math.round(sqMeters * 10.7639)} sq ft`;
+}
+
+/**
+ * Parses a user-entered length string (e.g. "12' 6\"", "36\"", "3.5m", "250cm", or bare number)
+ * into meters.
+ * @param {string|number} rawInput
+ * @param {'imperial'|'metric'} [units='imperial']
+ * @returns {number|null}
+ */
+export function parseLengthInputMeters(rawInput, units = 'imperial') {
+  const s = String(rawInput || '').trim().toLowerCase();
+  if (!s) return null;
+
+  const ftInMatch = s.match(/^(\d+(?:\.\d+)?)\s*['′ft]+\s*(?:(\d+(?:\.\d+)?)\s*["″in]*)?$/);
+  if (ftInMatch) {
+    const ft = parseFloat(ftInMatch[1]) || 0;
+    const inches = parseFloat(ftInMatch[2] || '0') || 0;
+    return (ft + inches / 12) * 0.3048;
+  }
+
+  const inOnlyMatch = s.match(/^(\d+(?:\.\d+)?)\s*(?:"|″|in)$/);
+  if (inOnlyMatch) {
+    return parseFloat(inOnlyMatch[1]) * 0.0254;
+  }
+
+  const cmMatch = s.match(/^(\d+(?:\.\d+)?)\s*cm$/);
+  if (cmMatch) {
+    return parseFloat(cmMatch[1]) * 0.01;
+  }
+
+  const mMatch = s.match(/^(\d+(?:\.\d+)?)\s*m$/);
+  if (mMatch) {
+    return parseFloat(mMatch[1]);
+  }
+
+  const numeric = parseFloat(s);
+  if (!(numeric > 0)) return null;
+  return units === 'metric' ? numeric : numeric * 0.3048;
 }

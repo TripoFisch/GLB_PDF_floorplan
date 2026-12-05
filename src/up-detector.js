@@ -1,6 +1,7 @@
 /**
  * Auto-detects which direction is 'up' in a loaded 3D model.
- * Uses sqrt-free squared-threshold normal voting and bounding-box aspect ratio heuristics.
+ * Uses area-weighted squared-threshold normal voting (preventing high-poly small
+ * furniture meshes from outvoting large floor slabs) and bounding-box aspect ratio heuristics.
  *
  * @param {Array} meshes - Array of meshes from GLBLoader.
  * @param {Object} bounds - Bounding box { min: { x, y, z }, max: { x, y, z } }.
@@ -12,7 +13,7 @@ export function detectUpDirection(meshes, bounds) {
     return { axis: '+y', confidence: 0, counts };
   }
 
-  // dot > 0.85 <=> (n_c)^2 > 0.7225 * |n|^2; since 0.7225 > 0.5, at most one axis can satisfy this per triangle.
+  // dot > 0.85 <=> (n_c)^2 > 0.7225 * |n|^2; since 0.7225 > 0.5, at most one axis satisfies this per triangle.
   const DOT_THRESHOLD_SQ = 0.85 * 0.85;
 
   for (let m = 0; m < meshes.length; m++) {
@@ -54,11 +55,11 @@ export function detectUpDirection(meshes, bounds) {
 
       const thresholdSq = DOT_THRESHOLD_SQ * lenSq;
       if (nx * nx > thresholdSq) {
-        counts[nx > 0 ? '+x' : '-x']++;
+        counts[nx > 0 ? '+x' : '-x'] += Math.sqrt(lenSq);
       } else if (ny * ny > thresholdSq) {
-        counts[ny > 0 ? '+y' : '-y']++;
+        counts[ny > 0 ? '+y' : '-y'] += Math.sqrt(lenSq);
       } else if (nz * nz > thresholdSq) {
-        counts[nz > 0 ? '+z' : '-z']++;
+        counts[nz > 0 ? '+z' : '-z'] += Math.sqrt(lenSq);
       }
     }
   }

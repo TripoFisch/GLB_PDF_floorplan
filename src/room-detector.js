@@ -1,4 +1,10 @@
-import { polygonAreaAndCentroid, distancePointToPoint, segmentsToPolygons, pointInPolygon } from './utils/geometry.js';
+import {
+  polygonAreaAndCentroid,
+  polygonInteriorPoint,
+  distancePointToPoint,
+  segmentsToPolygons,
+  pointInPolygon,
+} from './utils/geometry.js';
 
 /**
  * Classifies a room by area in square meters.
@@ -14,13 +20,45 @@ function classifyRoom(area) {
 }
 
 /**
+ * Resolves display names and matching manual text notes for an array of rooms.
+ * Shared across editor, schedule, blueprint preview, PDF, SVG, DXF, and JSON exporters.
+ * @param {Array<Object>} rooms
+ * @param {Array<Object>} [textNotes=[]]
+ * @returns {Array<Object>}
+ */
+export function resolveRoomLabels(rooms, textNotes = []) {
+  const validNotes = (textNotes || []).filter((n) => {
+    const pos = Array.isArray(n?.pos)
+      ? n.pos
+      : (n?.pos && typeof n.pos.x === 'number' ? [n.pos.x, n.pos.y] : null);
+    return Boolean(pos && n.text && n.text.trim());
+  });
+
+  return (rooms || []).map((room) => {
+    const labelNote = room.polygon
+      ? validNotes.find((n) => {
+          const pos = Array.isArray(n.pos) ? n.pos : [n.pos.x, n.pos.y];
+          return pointInPolygon(pos, room.polygon);
+        })
+      : null;
+
+    return {
+      ...room,
+      displayName: labelNote ? labelNote.text.trim() : (room.displayName || room.name || 'Room'),
+      labelNoteId: labelNote ? (labelNote.id || null) : null,
+      hasManualNote: Boolean(labelNote),
+    };
+  });
+}
+
+/**
  * Detects closed loops (rooms) from a collection of 2D line segments.
- * Discards only outer-shell polygons that strictly enclose other rooms,
- * so standalone single rooms and adjacent shared-wall rooms are both preserved.
+ * Uses guaranteed interior points so concave (L-shaped / U-shaped) rooms are accurately
+ * classified and labeled without outer-shell false positives.
  *
  * @param {Array<[[number, number], [number, number]]>} segments - 2D line segments from cross-section extraction.
  * @param {number | { tolerance?: number, minArea?: number, maxArea?: number }} [toleranceOrOptions=0.05]
- * @returns {Array<{id: number, polygon: Array<[number, number]>, area: number, centroid: [number, number], perimeter: number, dimensions: {width: number, height: number}, name: string, type: string}>}
+ * @returns {Array<{id: number, polygon: Array<[number, number]>, area: number, centroid: [number, number], interiorPoint: [number, number], perimeter: number, dimensions: {width: number, height: number}, name: string, type: string}>}
  */
 export function detectRooms(segments, toleranceOrOptions = 0.05) {
   if (!segments || segments.length === 0) {
@@ -44,19 +82,20 @@ export function detectRooms(segments, toleranceOrOptions = 0.05) {
     return [];
   }
 
-  // Compute area + centroid for all extracted faces
+  // Compute area + centroid + guaranteed interior point for all extracted faces
   const metrics = new Array(polygons.length);
   for (let i = 0; i < polygons.length; i++) {
     const polygon = polygons[i];
     const { area: signedArea, centroid } = polygonAreaAndCentroid(polygon);
-    metrics[i] = { polygon, area: Math.abs(signedArea), centroid };
+    const interiorPoint = polygonInteriorPoint(polygon, centroid);
+    metrics[i] = { polygon, area: Math.abs(signedArea), centroid, interiorPoint };
   }
 
   const detectedRooms = [];
   let roomId = 1;
 
   for (let i = 0; i < metrics.length; i++) {
-    const { polygon, area, centroid } = metrics[i];
+    const { polygon, area, interiorPoint } = metrics[i];
     if (area < minArea || area > maxArea) continue;
 
     // Discard polygon i only if it strictly encloses at least one smaller valid room
@@ -64,7 +103,7 @@ export function detectRooms(segments, toleranceOrOptions = 0.05) {
     for (let j = 0; j < metrics.length; j++) {
       if (i === j) continue;
       const other = metrics[j];
-      if (other.area >= minArea && other.area < area * 0.99 && pointInPolygon(other.centroid, polygon)) {
+      if (other.area >= minArea && other.area < area * 0.99 && pointInPolygon(other.interiorPoint, polygon)) {
         isOuterShell = true;
         break;
       }
@@ -93,7 +132,9 @@ export function detectRooms(segments, toleranceOrOptions = 0.05) {
       id: roomId++,
       polygon,
       area,
-      centroid,
+      // Use guaranteed interior point as centroid so L-shaped room labels never float outside walls
+      centroid: interiorPoint,
+      interiorPoint,
       perimeter,
       dimensions: { width: maxX - minX, height: maxY - minY },
       name,

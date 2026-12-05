@@ -1,0 +1,240 @@
+import { describe, it, expect } from 'vitest';
+import {
+  pointInPolygon,
+  polygonAreaAndCentroid,
+  polygonInteriorPoint,
+  douglasPeucker,
+  splitSegmentsAtIntersections,
+  splitSegmentAtPoint,
+  computeDominantWallAngle,
+  rotatePoint,
+  parseLengthInputMeters,
+} from '../src/utils/geometry.js';
+import { computeSymbolGeometry } from '../src/utils/symbol-geometry.js';
+import { extractMultiSliceCrossSection } from '../src/cross-section.js';
+import { detectRooms, resolveRoomLabels } from '../src/room-detector.js';
+import { PlanDocument } from '../src/editor/plan-document.js';
+import { buildDXF, buildSVG } from '../src/vector-exporter.js';
+import { buildTuskFishTakeoff, dispatchTuskFishHook } from '../src/integrations/tuskfish-hooks.js';
+import { MeshWorkerClient } from '../src/workers/mesh-worker-client.js';
+
+describe('Phase 1–3 Optimizations, Refactored Seams & TuskFish Hooks', () => {
+  it('computes a guaranteed interior point for concave L-shaped rooms where centroid lies outside', () => {
+    // Narrow L-shape whose geometric centroid falls outside the concave corner
+    const lRoom = [
+      [0, 0], [6, 0], [6, 1], [1, 1], [1, 6], [0, 6],
+    ];
+    const { centroid } = polygonAreaAndCentroid(lRoom);
+    expect(pointInPolygon(centroid, lRoom)).toBe(false);
+
+    const interior = polygonInteriorPoint(lRoom, centroid);
+    expect(pointInPolygon(interior, lRoom)).toBe(true);
+
+    // Build segments from L-room and verify detectRooms uses an interior centroid
+    const segs = lRoom.map((p, i) => [p, lRoom[(i + 1) % lRoom.length]]);
+    const rooms = detectRooms(segs, 0.05);
+    expect(rooms).toHaveLength(1);
+    expect(pointInPolygon(rooms[0].centroid, lRoom)).toBe(true);
+    expect(pointInPolygon(rooms[0].interiorPoint, lRoom)).toBe(true);
+  });
+
+  it('spatial-grid splitSegmentsAtIntersections handles >60 grid segments accurately', () => {
+    // 10x10 crossing grid (20 lines) + 40 extra isolated segments (> 48 threshold triggers spatial grid)
+    const segs = [];
+    for (let i = 0; i < 10; i++) {
+      segs.push([[i, 0], [i, 9]]);
+      segs.push([[0, i], [9, i]]);
+    }
+    for (let k = 0; k < 40; k++) {
+      segs.push([[20 + k * 2, 0], [20 + k * 2 + 1, 0]]);
+    }
+    const split = splitSegmentsAtIntersections(segs, 0.02);
+    // Each of the 20 grid lines crosses 8 interior perpendicular lines -> 9 sub-segments each = 180 + 40 = 220
+    expect(split.length).toBe(220);
+  });
+
+  it('runs iterative Douglas-Peucker safely on a 5,000-point polyline', () => {
+    const pts = [];
+    for (let i = 0; i < 5000; i++) {
+      pts.push([i * 0.01, Math.sin(i * 0.001) * 0.005]);
+    }
+    const simplified = douglasPeucker(pts, 0.02);
+    expect(simplified.length).toBe(2);
+    expect(simplified[0]).toEqual(pts[0]);
+    expect(simplified[1]).toEqual(pts[pts.length - 1]);
+  });
+
+  it('single-pass trig-free computeDominantWallAngle aligns negative and positive rotations', () => {
+    for (const deg of [-22, -7, 15, 33]) {
+      const rad = (deg * Math.PI) / 180;
+      const center = [5, 5];
+      const walls = [
+        [[0, 0], [8, 0]],
+        [[8, 0], [8, 5]],
+        [[8, 5], [0, 5]],
+        [[0, 5], [0, 0]],
+      ].map(([a, b]) => [rotatePoint(a, center, rad), rotatePoint(b, center, rad)]);
+      const correction = computeDominantWallAngle(walls);
+      expect((correction * 180) / Math.PI).toBeCloseTo(-deg, 0);
+    }
+  });
+
+  it('parses imperial and metric length inputs accurately', () => {
+    expect(parseLengthInputMeters("10' 6\"", 'imperial')).toBeCloseTo(10.5 * 0.3048, 4);
+    expect(parseLengthInputMeters('36"', 'imperial')).toBeCloseTo(0.9144, 4);
+    expect(parseLengthInputMeters('250 cm', 'imperial')).toBeCloseTo(2.5, 4);
+    expect(parseLengthInputMeters('3.2m', 'imperial')).toBeCloseTo(3.2, 4);
+    expect(parseLengthInputMeters('4.5', 'metric')).toBeCloseTo(4.5, 4);
+    expect(parseLengthInputMeters('', 'imperial')).toBeNull();
+  });
+
+  it('extractMultiSliceCrossSection keeps full-height walls and filters low furniture', () => {
+    const pos = [];
+    const idx = [];
+    let v = 0;
+    const addQuadWall = (x0, z0, x1, z1, y0, y1) => {
+      pos.push(x0, y0, z0, x1, y0, z1, x1, y1, z1, x0, y1, z0);
+      idx.push(v, v + 1, v + 2, v, v + 2, v + 3);
+      v += 4;
+    };
+
+    // Full-height room walls (y = 0 .. 2.6m)
+    addQuadWall(0, 0, 5, 0, 0, 2.6);
+    addQuadWall(5, 0, 5, 4, 0, 2.6);
+    addQuadWall(5, 4, 0, 4, 0, 2.6);
+    addQuadWall(0, 4, 0, 0, 0, 2.6);
+
+    // Low furniture box in center of room (only exists at y = 0.0 .. 1.0m -> absent at 1.3m & 1.75m)
+    addQuadWall(2, 1.5, 3, 1.5, 0, 1.0);
+    addQuadWall(3, 1.5, 3, 2.5, 0, 1.0);
+    addQuadWall(3, 2.5, 2, 2.5, 0, 1.0);
+    addQuadWall(2, 2.5, 2, 1.5, 0, 1.0);
+
+    const meshes = [{ positions: new Float32Array(pos), indices: new Uint32Array(idx) }];
+    const filtered = extractMultiSliceCrossSection(meshes, 0, '+y', {
+      offsets: [0.85, 1.3, 1.75],
+      minConsensus: 2,
+      simplifyEpsilon: 0.02,
+    });
+
+    expect(filtered.segments).toHaveLength(4);
+    const rooms = detectRooms(filtered.segments, 0.05);
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0].area).toBeCloseTo(20, 1);
+  });
+
+  it('computes unified architectural symbol geometry for door, window, archway, and stairs', () => {
+    const door = computeSymbolGeometry({ kind: 'door', pos: [2, 0], angle: 0, width: 0.9, swing: 1 });
+    expect(door.arc.samplePoints(8)).toHaveLength(9);
+
+    const win = computeSymbolGeometry({ kind: 'window', pos: [2, 0], angle: 0, width: 1.2 });
+    expect(win.frames).toHaveLength(2);
+    expect(win.endCaps).toHaveLength(2);
+
+    const arch = computeSymbolGeometry({ kind: 'archway', pos: [2, 0], angle: 0, width: 1.4 });
+    expect(arch.jambs).toHaveLength(2);
+
+    const stairs = computeSymbolGeometry({ kind: 'stairs', pos: [2, 2], angle: 0, width: 1.0, length: 2.8 });
+    expect(stairs.corners).toHaveLength(4);
+    expect(stairs.treads.length).toBeGreaterThanOrEqual(4);
+    expect(stairs.label).toBe('UP');
+  });
+
+  it('PlanDocument uses copy-on-write undo, splits walls, and cleans intersections', () => {
+    const doc = new PlanDocument();
+    doc.scanWalls = [[[0, 0], [6, 0]], [[6, 0], [6, 4]]];
+    doc.draftedWalls = [[[0, 2], [6, 2]]];
+
+    const originalScanRef = doc.scanWalls;
+    // Mutating only notes should share the scanWalls reference without cloning it
+    doc.pushUndo({ notes: true });
+    doc.textNotes.push({ id: 't1', pos: [3, 1], text: 'Den' });
+    expect(doc.scanWalls).toBe(originalScanRef);
+    expect(doc.undo()).toBe(true);
+    expect(doc.textNotes).toHaveLength(0);
+
+    // Split drafted wall at midpoint
+    expect(splitSegmentAtPoint([[0, 2], [6, 2]], [3, 2])).toHaveLength(2);
+    expect(doc.splitWallAt('drafted', 0, [3, 2])).toBe(true);
+    expect(doc.draftedWalls).toHaveLength(2);
+
+    // Clean crossing walls
+    doc.draftedWalls = [[[0, 2], [4, 2]], [[2, 0], [2, 4]]];
+    expect(doc.cleanWallIntersections(0.05)).toBe(2);
+    expect(doc.draftedWalls).toHaveLength(4);
+  });
+
+  it('exports multi-floor side-by-side DXF and thick-wall SVG', () => {
+    const f1 = {
+      name: 'Ground Floor',
+      walls: [[[0, 0], [4, 0]], [[4, 0], [4, 3]], [[4, 3], [0, 3]], [[0, 3], [0, 0]]],
+      rooms: [],
+      bounds: { minX: 0, minY: 0, maxX: 4, maxY: 3 },
+    };
+    const f2 = {
+      name: 'Upper Floor',
+      walls: [[[0, 0], [3, 0]], [[3, 0], [3, 3]], [[3, 3], [0, 3]], [[0, 3], [0, 0]]],
+      rooms: [],
+      bounds: { minX: 0, minY: 0, maxX: 3, maxY: 3 },
+    };
+
+    const dxf = buildDXF({ floors: [f1, f2], units: 'imperial' });
+    expect(dxf).toContain('Ground Floor');
+    expect(dxf).toContain('Upper Floor');
+
+    const svg = buildSVG({ floor: f1, wallThickness: 0.18 });
+    expect(svg).toContain('stroke-width="0.180"');
+  });
+
+  it('builds TuskFish takeoff payload and dispatches custom integration hooks', () => {
+    const walls = [[[0, 0], [5, 0]], [[5, 0], [5, 4]], [[5, 4], [0, 4]], [[0, 4], [0, 0]]];
+    const textNotes = [{ id: 'n1', pos: [2.5, 2], text: 'Master Bedroom' }];
+    const rooms = resolveRoomLabels(detectRooms(walls, 0.05), textNotes);
+
+    const takeoff = buildTuskFishTakeoff({
+      projectName: 'Coastal Remodel',
+      units: 'imperial',
+      metadata: { client: 'Alex', address: '10 Ocean Ave' },
+      floors: [
+        {
+          name: 'Floor 1',
+          floorHeight: 0,
+          ceilingHeight: 3.0,
+          rooms,
+          textNotes,
+          symbols: [
+            { kind: 'door', pos: [2.5, 0], angle: 0, width: 0.9, swing: 1 },
+            { kind: 'window', pos: [5, 2], angle: Math.PI / 2, width: 1.2, swing: 1 },
+          ],
+        },
+      ],
+    });
+
+    expect(takeoff.schema).toBe('tuskfish-takeoff-v1');
+    expect(takeoff.roomCount).toBe(1);
+    expect(takeoff.rooms[0].name).toBe('Master Bedroom');
+    expect(takeoff.totals.floorAreaM2).toBeCloseTo(20, 1);
+    expect(takeoff.totals.perimeterM).toBeCloseTo(18, 1);
+    // Gross wall area = 18m * 3m = 54 m², minus 1 door (1.89) and 1 window (1.44) => ~50.67 m²
+    expect(takeoff.totals.grossWallAreaM2).toBeCloseTo(54, 1);
+    expect(takeoff.totals.netWallAreaM2).toBeCloseTo(50.67, 1);
+    expect(takeoff.totals.openings.doors).toBe(1);
+    expect(takeoff.totals.openings.windows).toBe(1);
+
+    const res = dispatchTuskFishHook('estimate', { takeoff, answers: { scope: 'interior-painting' } });
+    expect(res.dispatched).toBe(true);
+  });
+
+  it('MeshWorkerClient gracefully falls back to main-thread slicing in Node', async () => {
+    const client = new MeshWorkerClient();
+    const pos = new Float32Array([
+      0, 0, 0, 4, 0, 0, 4, 3, 0, 0, 3, 0,
+    ]);
+    const idx = new Uint32Array([0, 1, 2, 0, 2, 3]);
+    const modelData = { meshes: [{ positions: pos, indices: idx, triangleCount: 2 }] };
+
+    const { crossSection } = await client.slice(modelData, 1.5, '+y', { simplifyEpsilon: 0.02 });
+    expect(crossSection.segments).toHaveLength(1);
+    client.dispose();
+  });
+});

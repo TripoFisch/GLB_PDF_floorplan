@@ -14,7 +14,9 @@
     "vitest": "^4.1.10"
   },
   "dependencies": {
-    "d3": "^7.9.0",
+    "d3-selection": "^3.0.1",
+    "d3-transition": "^3.0.2",
+    "d3-zoom": "^3.0.1",
     "jspdf": "^4.2.1",
     "three": "^0.185.1",
     "three-mesh-bvh": "^0.9.14"

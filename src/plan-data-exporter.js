@@ -1,23 +1,11 @@
-import { detectRooms } from './room-detector.js';
-import { pointInPolygon, polygonAreaAndCentroid } from './utils/geometry.js';
+import { detectRooms, resolveRoomLabels } from './room-detector.js';
+import { pointInPolygon, polygonAreaAndCentroid, polygonInteriorPoint } from './utils/geometry.js';
+import { saveTextFile } from './utils/file-save.js';
 
 /**
  * Plan data export & import: the rooms, walls, measurements, notes, and symbols
  * of the edited floor plan as JSON, supporting both Bay Scallop round-trip re-import
  * and PaintingBusinessManager room import.
- *
- * Format (all lengths in meters, plan coordinates as drawn: x right, y down):
- * {
- *   format: 'glb-floorplan', version: 1, units: 'm', projectName, exportedAt,
- *   floors: [{
- *     name, floorHeight, ceilingHeight, sliceHeight,
- *     walls: [[[x1, y1], [x2, y2]], ...],
- *     rooms: [{ id, name, polygon: [[x, y], ...], area, perimeter }],
- *     measurements?: [...],
- *     textNotes?: [...],
- *     symbols?: [...]
- *   }]
- * }
  */
 
 const round = (v, digits = 4) => Math.round(v * 10 ** digits) / 10 ** digits;
@@ -28,28 +16,26 @@ function notePoint(note) {
   return null;
 }
 
-function buildSingleFloorData(floorSpec, defaultIdx, tolerance) {
+function buildSingleFloorData(floorSpec, defaultIdx, tolerance, reusePrecomputedRooms) {
   const walls = floorSpec.walls || floorSpec.segments || [];
   const scanWalls = Array.isArray(floorSpec.scanWalls) ? floorSpec.scanWalls : null;
   const draftedWalls = Array.isArray(floorSpec.draftedWalls) ? floorSpec.draftedWalls : null;
   const textNotes = floorSpec.textNotes || [];
   const measurements = floorSpec.measurements || [];
   const symbols = floorSpec.symbols || [];
-  const rooms = detectRooms(walls, tolerance);
 
-  const exportedRooms = rooms.map((room, i) => {
-    const label = textNotes.find((n) => {
-      const p = notePoint(n);
-      return p && n.text && n.text.trim() && pointInPolygon(p, room.polygon);
-    });
-    return {
-      id: `room-${i + 1}`,
-      name: label ? label.text.trim() : (room.displayName || room.name),
-      polygon: room.polygon.map(([x, y]) => [round(x), round(y)]),
-      area: round(room.area, 3),
-      perimeter: round(room.perimeter, 3),
-    };
-  });
+  const rawRooms = (reusePrecomputedRooms && Array.isArray(floorSpec.rooms))
+    ? floorSpec.rooms
+    : detectRooms(walls, tolerance);
+  const labeledRooms = resolveRoomLabels(rawRooms, textNotes);
+
+  const exportedRooms = labeledRooms.map((room, i) => ({
+    id: `room-${i + 1}`,
+    name: room.displayName || room.name,
+    polygon: room.polygon.map(([x, y]) => [round(x), round(y)]),
+    area: round(room.area, 3),
+    perimeter: round(room.perimeter, 3),
+  }));
 
   const result = {
     name: floorSpec.name || `Floor ${defaultIdx + 1}`,
@@ -122,6 +108,7 @@ export function buildPlanData(opts) {
     symbols = [],
     metadata = null,
     tolerance = 0.05,
+    precomputedRooms = false,
   } = opts || {};
 
   const floorList = Array.isArray(floors) && floors.length > 0
@@ -143,7 +130,7 @@ export function buildPlanData(opts) {
     units: 'm',
     projectName: projectName || 'Floor Plan',
     exportedAt: new Date().toISOString(),
-    floors: floorList.map((f, idx) => buildSingleFloorData(f, idx, tolerance)),
+    floors: floorList.map((f, idx) => buildSingleFloorData(f, idx, tolerance, precomputedRooms)),
   };
 
   if (metadata && typeof metadata === 'object') {
@@ -188,7 +175,7 @@ function computeFloorBounds(walls, measurements, textNotes) {
  * Parses and validates an exported glb-floorplan JSON file back into editable floor plan data.
  * @param {string | Object} jsonInput
  * @param {number} [tolerance=0.05]
- * @returns {{ projectName: string, floors: Array<Object> }}
+ * @returns {{ projectName: string, metadata: Object, floors: Array<Object> }}
  */
 export function parsePlanData(jsonInput, tolerance = 0.05) {
   let parsed = jsonInput;
@@ -251,20 +238,18 @@ export function parsePlanData(jsonInput, tolerance = 0.05) {
 
     // Preserve custom room names from JSON if no matching text note already resides inside the room
     const rawRooms = Array.isArray(rawFloor.rooms) ? rawFloor.rooms : [];
+    const defaultNames = new Set(['Living Area', 'Room', 'Small Room', 'Bathroom/Closet', 'Closet']);
     for (let ri = 0; ri < rawRooms.length; ri++) {
       const rr = rawRooms[ri];
       if (!rr || !rr.name || !Array.isArray(rr.polygon) || rr.polygon.length < 3) continue;
       const hasNote = textNotes.some((n) => pointInPolygon(n.pos, rr.polygon));
-      if (!hasNote) {
-        const defaultNames = new Set(['Living Area', 'Room', 'Small Room', 'Bathroom/Closet', 'Closet']);
-        if (!defaultNames.has(rr.name)) {
-          const { centroid } = polygonAreaAndCentroid(rr.polygon);
-          textNotes.push({
-            id: `t_room_${idx}_${ri}`,
-            pos: centroid,
-            text: String(rr.name),
-          });
-        }
+      if (!hasNote && !defaultNames.has(rr.name)) {
+        const { centroid } = polygonAreaAndCentroid(rr.polygon);
+        textNotes.push({
+          id: `t_room_${idx}_${ri}`,
+          pos: polygonInteriorPoint(rr.polygon, centroid),
+          text: String(rr.name),
+        });
       }
     }
 
@@ -287,14 +272,7 @@ export function parsePlanData(jsonInput, tolerance = 0.05) {
         return out;
       });
 
-    const rooms = detectRooms(walls, tolerance).map((room) => {
-      const labelNote = textNotes.find((n) => n.text.trim() && pointInPolygon(n.pos, room.polygon));
-      return {
-        ...room,
-        displayName: labelNote ? labelNote.text.trim() : room.name,
-        labelNoteId: labelNote ? labelNote.id : null,
-      };
-    });
+    const rooms = resolveRoomLabels(detectRooms(walls, tolerance), textNotes);
 
     const floorHeight = typeof rawFloor.floorHeight === 'number' ? rawFloor.floorHeight : 0;
     const ceilingHeight = typeof rawFloor.ceilingHeight === 'number' ? rawFloor.ceilingHeight : floorHeight + 3.0;
@@ -332,30 +310,5 @@ export function parsePlanData(jsonInput, tolerance = 0.05) {
  */
 export async function savePlanData(data, fileName) {
   const text = JSON.stringify(data, null, 2);
-  const blob = new Blob([text], { type: 'application/json' });
-
-  if ('showSaveFilePicker' in window) {
-    try {
-      const handle = await window.showSaveFilePicker({
-        suggestedName: fileName,
-        types: [{ description: 'Floor plan data', accept: { 'application/json': ['.json'] } }],
-      });
-      const writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return { success: true, method: 'filesystem' };
-    } catch (err) {
-      if (err.name === 'AbortError') return { success: false };
-    }
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  return { success: true, method: 'download' };
+  return saveTextFile(text, fileName, 'application/json', 'Floor plan data', '.json');
 }

@@ -279,6 +279,10 @@ export function initShortcutsOverlay({
         e.preventDefault();
         handlers.selectTool?.(e.shiftKey ? 'door' : 'draw');
         break;
+      case 'x':
+        e.preventDefault();
+        handlers.selectTool?.('split');
+        break;
       case 'w':
         e.preventDefault();
         handlers.selectTool?.('window');

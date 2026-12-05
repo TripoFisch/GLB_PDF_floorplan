@@ -37,6 +37,9 @@ function normalizeSettings(raw = {}) {
     showGrid: typeof merged.showGrid === 'boolean' ? merged.showGrid : DEFAULT_SETTINGS.showGrid,
     showRooms: typeof merged.showRooms === 'boolean' ? merged.showRooms : DEFAULT_SETTINGS.showRooms,
     snapToGeometry: typeof merged.snapToGeometry === 'boolean' ? merged.snapToGeometry : DEFAULT_SETTINGS.snapToGeometry,
+    wallThickness: [0, 0.12, 0.18].includes(Number(merged.wallThickness))
+      ? Number(merged.wallThickness)
+      : DEFAULT_SETTINGS.wallThickness,
     defaultSliceOffset: [0.6, 1.0, 1.4, 1.8].includes(Number(merged.defaultSliceOffset))
       ? Number(merged.defaultSliceOffset)
       : DEFAULT_SETTINGS.defaultSliceOffset,

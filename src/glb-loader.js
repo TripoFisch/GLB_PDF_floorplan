@@ -113,7 +113,7 @@ export class GLBLoader {
       geometry.computeVertexNormals();
     }
     const group = new THREE.Group();
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+    const mesh = new THREE.Mesh(geometry);
     mesh.name = 'STL Mesh';
     group.add(mesh);
     return this._processScene(group);
@@ -159,7 +159,7 @@ export class GLBLoader {
       geometry.computeVertexNormals();
     }
     const group = new THREE.Group();
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+    const mesh = new THREE.Mesh(geometry);
     mesh.name = 'PLY Mesh';
     group.add(mesh);
     return this._processScene(group);
@@ -224,7 +224,9 @@ export class GLBLoader {
   }
 
   /**
-   * Extracts world-space geometry data and bounding box from a single mesh.
+   * Extracts world-space vertex positions, indices, and bounding box from a single mesh.
+   * Uses inline scalar matrix multiplication over raw typed arrays (avoiding per-vertex
+   * Vector3 method dispatch and dead vertex-normal computation).
    * @param {THREE.Mesh} mesh - The mesh to extract data from.
    * @returns {Object|null} Extracted mesh data.
    * @private
@@ -234,40 +236,83 @@ export class GLBLoader {
     const positionAttribute = geometry.attributes.position;
     if (!positionAttribute || positionAttribute.count === 0) return null;
 
-    const normalAttribute = geometry.attributes.normal;
     const vertexCount = positionAttribute.count;
     const positions = new Float32Array(vertexCount * 3);
-    const normals = new Float32Array(vertexCount * 3);
 
-    const matrixWorld = mesh.matrixWorld;
-    const normalMatrix = new THREE.Matrix3().getNormalMatrix(matrixWorld);
-    const vec3 = new THREE.Vector3();
+    const e = mesh.matrixWorld.elements;
+    const e0 = e[0], e1 = e[1], e2 = e[2];
+    const e4 = e[4], e5 = e[5], e6 = e[6];
+    const e8 = e[8], e9 = e[9], e10 = e[10];
+    const e12 = e[12], e13 = e[13], e14 = e[14];
+    const isIdentity =
+      e0 === 1 && e5 === 1 && e10 === 1 &&
+      e1 === 0 && e2 === 0 && e4 === 0 && e6 === 0 && e8 === 0 && e9 === 0 &&
+      e12 === 0 && e13 === 0 && e14 === 0;
 
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
-    for (let i = 0; i < vertexCount; i++) {
-      vec3.fromBufferAttribute(positionAttribute, i).applyMatrix4(matrixWorld);
-      const px = vec3.x;
-      const py = vec3.y;
-      const pz = vec3.z;
-      const base = i * 3;
-      positions[base] = px;
-      positions[base + 1] = py;
-      positions[base + 2] = pz;
+    const isDirectFlat =
+      !positionAttribute.isInterleavedBufferAttribute &&
+      positionAttribute.itemSize === 3 &&
+      positionAttribute.array &&
+      positionAttribute.array.length >= vertexCount * 3;
 
-      if (px < minX) minX = px;
-      if (py < minY) minY = py;
-      if (pz < minZ) minZ = pz;
-      if (px > maxX) maxX = px;
-      if (py > maxY) maxY = py;
-      if (pz > maxZ) maxZ = pz;
-
-      if (normalAttribute) {
-        vec3.fromBufferAttribute(normalAttribute, i).applyMatrix3(normalMatrix).normalize();
-        normals[base] = vec3.x;
-        normals[base + 1] = vec3.y;
-        normals[base + 2] = vec3.z;
+    if (isDirectFlat) {
+      const src = positionAttribute.array;
+      const len = vertexCount * 3;
+      if (isIdentity) {
+        for (let b = 0; b < len; b += 3) {
+          const px = src[b];
+          const py = src[b + 1];
+          const pz = src[b + 2];
+          positions[b] = px;
+          positions[b + 1] = py;
+          positions[b + 2] = pz;
+          if (px < minX) minX = px;
+          if (py < minY) minY = py;
+          if (pz < minZ) minZ = pz;
+          if (px > maxX) maxX = px;
+          if (py > maxY) maxY = py;
+          if (pz > maxZ) maxZ = pz;
+        }
+      } else {
+        for (let b = 0; b < len; b += 3) {
+          const x = src[b];
+          const y = src[b + 1];
+          const z = src[b + 2];
+          const px = e0 * x + e4 * y + e8 * z + e12;
+          const py = e1 * x + e5 * y + e9 * z + e13;
+          const pz = e2 * x + e6 * y + e10 * z + e14;
+          positions[b] = px;
+          positions[b + 1] = py;
+          positions[b + 2] = pz;
+          if (px < minX) minX = px;
+          if (py < minY) minY = py;
+          if (pz < minZ) minZ = pz;
+          if (px > maxX) maxX = px;
+          if (py > maxY) maxY = py;
+          if (pz > maxZ) maxZ = pz;
+        }
+      }
+    } else {
+      for (let i = 0; i < vertexCount; i++) {
+        const x = positionAttribute.getX(i);
+        const y = positionAttribute.getY(i);
+        const z = positionAttribute.getZ(i);
+        const px = e0 * x + e4 * y + e8 * z + e12;
+        const py = e1 * x + e5 * y + e9 * z + e13;
+        const pz = e2 * x + e6 * y + e10 * z + e14;
+        const b = i * 3;
+        positions[b] = px;
+        positions[b + 1] = py;
+        positions[b + 2] = pz;
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (pz < minZ) minZ = pz;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+        if (pz > maxZ) maxZ = pz;
       }
     }
 
@@ -290,7 +335,6 @@ export class GLBLoader {
 
     return {
       positions,
-      normals,
       indices,
       triangleCount,
       bounds: {

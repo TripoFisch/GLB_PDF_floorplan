@@ -1,6 +1,7 @@
 /**
  * 3D Viewport — Three.js renderer with orbit controls
- * Renders the loaded GLB model and visualizes orientation/slice planes
+ * Renders the loaded 3D model and visualizes orientation/slice planes.
+ * Uses on-demand rendering + pause/resume so GPU usage drops to 0% when hidden or idle.
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -17,6 +18,10 @@ export class Viewport3D {
     this.slicePlane = null;
     this.floorPlanes = [];
     this.floorPlanesVisible = true;
+    this._active = true;
+    this._rafId = null;
+    this._needsRender = true;
+    this._idleFrames = 0;
 
     // Shared neutral material reused across models to avoid per-mesh allocations
     this._overrideMaterial = new THREE.MeshStandardMaterial({
@@ -48,6 +53,10 @@ export class Viewport3D {
     this.controls.minDistance = 0.5;
     this.controls.maxDistance = 200;
 
+    this._onControlsChange = () => this.requestRender();
+    this.controls.addEventListener('change', this._onControlsChange);
+    this.controls.addEventListener('start', this._onControlsChange);
+
     // Lights
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     this.scene.add(ambient);
@@ -74,13 +83,40 @@ export class Viewport3D {
     this._resizeObserver = new ResizeObserver(() => this.resize());
     this._resizeObserver.observe(container);
 
-    // Animation loop
-    this._animate = this._animate.bind(this);
-    this._animating = true;
-    this._animate();
-
-    // Initial size
+    // On-demand render loop
+    this._tick = this._tick.bind(this);
     this.resize();
+    this.requestRender();
+  }
+
+  /**
+   * Pause or resume WebGL rendering (e.g. pause when navigating away from Step 2).
+   * @param {boolean} active
+   */
+  setActive(active) {
+    const next = Boolean(active);
+    if (this._active === next) return;
+    this._active = next;
+    if (!next) {
+      if (this._rafId !== null) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
+    } else {
+      this.resize();
+      this.requestRender();
+    }
+  }
+
+  /**
+   * Schedule an on-demand WebGL render (runs until OrbitControls damping settles).
+   */
+  requestRender() {
+    this._needsRender = true;
+    this._idleFrames = 0;
+    if (this._active && this._rafId === null) {
+      this._rafId = requestAnimationFrame(this._tick);
+    }
   }
 
   /**
@@ -125,6 +161,7 @@ export class Viewport3D {
     });
 
     this._frameBounds(bounds);
+    this.requestRender();
   }
 
   /**
@@ -149,6 +186,7 @@ export class Viewport3D {
     const arrowColor = 0x10b981;
     this.upArrow = new THREE.ArrowHelper(dir, origin, length, arrowColor, 0.4, 0.2);
     this.scene.add(this.upArrow);
+    this.requestRender();
   }
 
   /**
@@ -231,6 +269,8 @@ export class Viewport3D {
       this.scene.add(wireframe);
       this.floorPlanes.push(wireframe);
     });
+
+    this.requestRender();
   }
 
   /**
@@ -242,6 +282,7 @@ export class Viewport3D {
     for (const obj of this.floorPlanes) {
       obj.visible = this.floorPlanesVisible;
     }
+    this.requestRender();
   }
 
   /**
@@ -306,21 +347,50 @@ export class Viewport3D {
     this.camera.aspect = rect.width / rect.height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(rect.width, rect.height);
+    this.requestRender();
   }
 
-  /** Animation loop */
-  _animate() {
-    if (!this._animating) return;
-    requestAnimationFrame(this._animate);
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+  /** On-demand animation tick that stops automatically once damping settles */
+  _tick() {
+    this._rafId = null;
+    if (!this._active) return;
+
+    const prevX = this.camera.position.x;
+    const prevY = this.camera.position.y;
+    const prevZ = this.camera.position.z;
+    const dampingMoved = this.controls.update();
+    const moved =
+      dampingMoved ||
+      Math.abs(this.camera.position.x - prevX) > 1e-5 ||
+      Math.abs(this.camera.position.y - prevY) > 1e-5 ||
+      Math.abs(this.camera.position.z - prevZ) > 1e-5;
+
+    if (this._needsRender || moved) {
+      this.renderer.render(this.scene, this.camera);
+      this._needsRender = false;
+    }
+
+    if (moved) {
+      this._idleFrames = 0;
+      this._rafId = requestAnimationFrame(this._tick);
+    } else if (this._idleFrames < 8) {
+      // Allow a brief grace tail for OrbitControls damping to come to rest
+      this._idleFrames++;
+      this._rafId = requestAnimationFrame(this._tick);
+    }
   }
 
   /** Clean up resources */
   dispose() {
-    this._animating = false;
+    this._active = false;
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
     this._resizeObserver.disconnect();
     window.removeEventListener('resize', this._onResize);
+    this.controls.removeEventListener('change', this._onControlsChange);
+    this.controls.removeEventListener('start', this._onControlsChange);
     if (this.model) this._disposeObject(this.model);
     if (this.upArrow) this._disposeObject(this.upArrow);
     this.floorPlanes.forEach((p) => this._disposeObject(p));

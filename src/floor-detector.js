@@ -1,10 +1,12 @@
-import { buildHistogram, findPeaks, smoothHistogram } from './utils/histogram.js';
+import { indexBinsToHistogram, findPeaks, smoothHistogram } from './utils/histogram.js';
 
 const BIN_SIZE = 0.05;
+const INV_BIN_SIZE = 1 / BIN_SIZE;
 const DOT_THRESHOLD_SQ = 0.85 * 0.85;
 
 /**
- * Detects one or more floor levels in the 3D model using horizontal-face height histograms.
+ * Detects one or more floor levels in the 3D model using streaming area-weighted
+ * horizontal-face height histograms (avoiding large intermediate height arrays).
  * Excludes top-most roof/ceiling surfaces when insufficient geometry exists above them.
  *
  * @param {Array} meshes - Array of meshes.
@@ -17,7 +19,7 @@ export function detectFloors(meshes, upAxis, options = {}) {
     return [];
   }
 
-  const sliceOffset = typeof options.sliceOffset === 'number' && options.sliceOffset > 0
+  const sliceOffset = typeof options?.sliceOffset === 'number' && options.sliceOffset > 0
     ? options.sliceOffset
     : 1.0;
 
@@ -25,7 +27,9 @@ export function detectFloors(meshes, upAxis, options = {}) {
   const sign = upAxis[0] === '-' ? -1 : 1;
   const axisIdx = axisDim === 'x' ? 0 : axisDim === 'y' ? 1 : 2;
 
-  const signedHeights = [];
+  const binWeights = new Map();
+  let totalWeight = 0;
+  let minSignedHeight = Infinity;
   let maxSignedCoord = -Infinity;
 
   for (let m = 0; m < meshes.length; m++) {
@@ -34,8 +38,12 @@ export function detectFloors(meshes, upAxis, options = {}) {
     if (!positions) continue;
 
     if (bounds && bounds.min && bounds.max) {
-      const meshMaxSigned = sign > 0 ? bounds.max[axisIdx] : -bounds.min[axisIdx];
-      if (meshMaxSigned > maxSignedCoord) maxSignedCoord = meshMaxSigned;
+      const bMax = Array.isArray(bounds.max) ? bounds.max[axisIdx] : bounds.max[axisDim];
+      const bMin = Array.isArray(bounds.min) ? bounds.min[axisIdx] : bounds.min[axisDim];
+      const meshMaxSigned = sign > 0 ? bMax : -bMin;
+      if (typeof meshMaxSigned === 'number' && meshMaxSigned > maxSignedCoord) {
+        maxSignedCoord = meshMaxSigned;
+      }
     } else {
       for (let v = axisIdx; v < positions.length; v += 3) {
         const s = positions[v] * sign;
@@ -80,24 +88,25 @@ export function detectFloors(meshes, upAxis, options = {}) {
       const upComp = normalComp * sign;
 
       if (upComp > 0 && upComp * upComp > DOT_THRESHOLD_SQ * lenSq) {
-        const centroidAxis = (positions[i0 + axisIdx] + positions[i1 + axisIdx] + positions[i2 + axisIdx]) / 3;
-        signedHeights.push(centroidAxis * sign);
+        const signedH = ((positions[i0 + axisIdx] + positions[i1 + axisIdx] + positions[i2 + axisIdx]) / 3) * sign;
+        const areaWeight = Math.sqrt(lenSq);
+        const binIdx = Math.floor(signedH * INV_BIN_SIZE);
+        binWeights.set(binIdx, (binWeights.get(binIdx) || 0) + areaWeight);
+        totalWeight += areaWeight;
+        if (signedH < minSignedHeight) minSignedHeight = signedH;
       }
     }
   }
 
-  if (signedHeights.length === 0) return [];
+  if (totalWeight === 0) return [];
 
-  const hist = buildHistogram(signedHeights, BIN_SIZE);
+  const hist = indexBinsToHistogram(binWeights, BIN_SIZE);
   const smoothedHist = smoothHistogram(hist, 2, BIN_SIZE);
-  const peaks = findPeaks(smoothedHist, Math.max(3, signedHeights.length * 0.003), 0.3);
+  // Scale-invariant area threshold: 2% of total horizontal area (smoothed over 5 bins)
+  const peaks = findPeaks(smoothedHist, totalWeight * 0.02, 0.3);
 
   if (!peaks || peaks.length === 0) {
-    let minSigned = signedHeights[0];
-    for (let i = 1; i < signedHeights.length; i++) {
-      if (signedHeights[i] < minSigned) minSigned = signedHeights[i];
-    }
-    const floorRaw = minSigned * sign;
+    const floorRaw = minSignedHeight * sign;
     return [
       {
         name: 'Floor 1',
