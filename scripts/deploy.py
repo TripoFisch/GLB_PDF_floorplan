@@ -55,7 +55,7 @@ def require_clean_origin_main(root: Path) -> str:
     return commit
 
 
-def run_tests_and_build(base_path: str = "/app/", skip_tests: bool = False) -> None:
+def run_tests_and_build(base_path: str = "/floorplan/app/", skip_tests: bool = False) -> None:
     npm = npm_cmd()
     if not skip_tests:
         subprocess.run([npm, "test", "--", "--run"], cwd=REPO_ROOT, check=True)
@@ -168,7 +168,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build & atomically deploy floorplan-app -> CT 703.")
     parser.add_argument("--dry-run", action="store_true", help="Build and inspect without modifying CT 703.")
     parser.add_argument("--skip-tests", action="store_true", help="Skip running vitest before building.")
-    parser.add_argument("--base", default="/app/", help="Vite --base path (default: /app/).")
+    parser.add_argument("--base", default="/floorplan/app/", help="Vite --base path (default: /floorplan/app/).")
     args = parser.parse_args()
 
     run_tests_and_build(base_path=args.base, skip_tests=args.skip_tests)
