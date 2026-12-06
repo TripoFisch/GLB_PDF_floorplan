@@ -17,12 +17,25 @@ import { PlanDocument } from '../src/editor/plan-document.js';
 import { buildDXF, buildSVG } from '../src/vector-exporter.js';
 import { buildPlanData, parsePlanData } from '../src/plan-data-exporter.js';
 import { exportPDF } from '../src/pdf-exporter.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { buildTuskFishTakeoff, dispatchTuskFishHook } from '../src/integrations/tuskfish-hooks.js';
 import {
   BRIDGE_CHANNEL,
   mountBayScallopBridge,
   isTrustedOrigin,
 } from '../src/integrations/bridge-transport.js';
+import {
+  FLOOR_PLANS_COLLECTION,
+  createMemoryRecordStore,
+  setStorageDriver,
+  resetStorageDriver,
+  saveProjectSnapshot,
+  listProjectSnapshots,
+  loadProjectSnapshot,
+  saveAutosaveDraft,
+  loadAutosaveDraft,
+} from '../src/state/project-db.js';
 import { MeshWorkerClient } from '../src/workers/mesh-worker-client.js';
 
 describe('Phase 1–3 Optimizations, Refactored Seams & TuskFish Hooks', () => {
@@ -562,6 +575,44 @@ describe('Phase 1–3 Optimizations, Refactored Seams & TuskFish Hooks', () => {
     } finally {
       bridge?.unmount();
       globalThis.window = origWindow;
+    }
+  });
+
+  it('traps RecordStore swap onto canonical TuskFish floor_plans collection, *.tripofisch.com origins, and zero visible TuskFish leak in index.html', async () => {
+    // 1. Domain-move origin readiness
+    expect(isTrustedOrigin('https://floorplan.tripofisch.com')).toBe(true);
+    expect(isTrustedOrigin('https://projectmanager.tripofisch.com')).toBe(true);
+    expect(isTrustedOrigin('https://tuskfish.tripofisch.com')).toBe(true);
+    expect(isTrustedOrigin('https://evil.example.com')).toBe(false);
+
+    // 2. Zero visible TuskFish strings in standalone Bay Scallop index.html
+    const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    expect(html).not.toMatch(/tuskfish/i);
+
+    // 3. Swappable dumb RecordStore driver writes canonical version:1 records directly into `floor_plans`
+    const mem = createMemoryRecordStore();
+    setStorageDriver(mem);
+    try {
+      const ok = await saveProjectSnapshot('fp-1', { name: 'Kona House', floorsSnapshot: [{ name: 'Main' }] });
+      expect(ok).toBe(true);
+
+      const loaded = await loadProjectSnapshot('fp-1');
+      expect(loaded.version).toBe(1);
+      expect(loaded.id).toBe('fp-1');
+      expect(typeof loaded.createdAt).toBe('string');
+      expect(typeof loaded.updatedAt).toBe('string');
+
+      const direct = await mem.list(FLOOR_PLANS_COLLECTION);
+      expect(direct).toHaveLength(1);
+      expect(direct[0].id).toBe('fp-1');
+      expect((await listProjectSnapshots()).map((p) => p.id)).toEqual(['fp-1']);
+
+      await saveAutosaveDraft({ name: 'Draft House', floorsSnapshot: [] });
+      const draft = await loadAutosaveDraft();
+      expect(draft.version).toBe(1);
+      expect(draft.name).toBe('Draft House');
+    } finally {
+      resetStorageDriver();
     }
   });
 });

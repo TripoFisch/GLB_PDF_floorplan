@@ -1,99 +1,84 @@
 /**
- * IndexedDB storage for full-resolution multi-floor project snapshots and crash-safe autosave.
- * Removes the 3,000-wall / 5 MB localStorage ceiling while degrading gracefully in
- * headless Node tests or restricted private-browsing contexts.
+ * Canonical Local Persistence for Bay Scallop multi-floor project snapshots and autosave.
+ *
+ * Delegates all persistence through the dumb `RecordStore` driver (`src/state/record-store.js`)
+ * using TuskFish's universal record envelope (`version: 1`, `id`, `createdAt`, `updatedAt`)
+ * in the canonical `floor_plans` collection:
+ *   - Web / PWA: IndexedDB (`bay_scallop_projects_v1`, zero migration disruption)
+ *   - TuskFish Electron: injected `tuskfish.db` SQLite driver (zero format translation)
  */
 
-const DB_NAME = 'bay_scallop_projects_v1';
-const DB_VERSION = 1;
-const STORE_SNAPSHOTS = 'snapshots';
-const STORE_AUTOSAVE = 'autosave';
+import {
+  getStorageDriver,
+  setStorageDriver,
+  resetStorageDriver,
+  createIndexedDbRecordStore,
+  createMemoryRecordStore,
+} from './record-store.js';
+
+export {
+  getStorageDriver,
+  setStorageDriver,
+  resetStorageDriver,
+  createIndexedDbRecordStore,
+  createMemoryRecordStore,
+};
+
+export const FLOOR_PLANS_COLLECTION = 'floor_plans';
+const AUTOSAVE_KEY = 'active';
 const MAX_SNAPSHOTS = 12;
 
-let dbPromise = null;
-
-function isIndexedDBAvailable() {
-  try {
-    return typeof indexedDB !== 'undefined' && indexedDB !== null;
-  } catch {
-    return false;
+function toSortTimestamp(item) {
+  if (typeof item?.updatedAtMs === 'number') return item.updatedAtMs;
+  if (typeof item?.updatedAt === 'number') return item.updatedAt;
+  if (typeof item?.updatedAt === 'string') {
+    const parsed = Date.parse(item.updatedAt);
+    if (Number.isFinite(parsed)) return parsed;
   }
-}
-
-function openDB() {
-  if (!isIndexedDBAvailable()) return Promise.resolve(null);
-  if (dbPromise) return dbPromise;
-
-  dbPromise = new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_SNAPSHOTS)) {
-          db.createObjectStore(STORE_SNAPSHOTS, { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains(STORE_AUTOSAVE)) {
-          db.createObjectStore(STORE_AUTOSAVE, { keyPath: 'key' });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-
-  return dbPromise;
-}
-
-function runTx(db, storeName, mode, operation) {
-  if (!db) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(storeName, mode);
-      const store = tx.objectStore(storeName);
-      const req = operation(store);
-      if (req && typeof req === 'object' && 'onsuccess' in req) {
-        req.onsuccess = () => resolve(req.result ?? null);
-        req.onerror = () => resolve(null);
-      } else {
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(null);
-      }
-    } catch {
-      resolve(null);
-    }
-  });
+  return 0;
 }
 
 /**
- * Saves a full multi-floor snapshot keyed by recent item ID.
+ * Saves a full multi-floor snapshot keyed by recent item ID in the canonical `floor_plans` collection.
  * Automatically prunes oldest records beyond MAX_SNAPSHOTS.
  */
 export async function saveProjectSnapshot(id, payload) {
   if (!id || !payload) return false;
-  const db = await openDB();
-  if (!db) return false;
+  const driver = getStorageDriver();
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
 
-  await runTx(db, STORE_SNAPSHOTS, 'readwrite', (store) =>
-    store.put({
-      id,
-      updatedAt: Date.now(),
-      ...payload,
-    })
-  );
+  const existing = await driver.get(FLOOR_PLANS_COLLECTION, id);
+  const record = {
+    version: 1,
+    ...payload,
+    id,
+    createdAt: existing?.createdAt || payload.createdAt || nowIso,
+    updatedAt: nowIso,
+    updatedAtMs: nowMs,
+  };
 
-  // Prune old snapshots beyond MAX_SNAPSHOTS
-  const all = await runTx(db, STORE_SNAPSHOTS, 'readonly', (store) => store.getAll());
+  const saved = await driver.put(FLOOR_PLANS_COLLECTION, record);
+  if (!saved) return false;
+
+  const all = await driver.list(FLOOR_PLANS_COLLECTION);
   if (Array.isArray(all) && all.length > MAX_SNAPSHOTS) {
-    all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    all.sort((a, b) => toSortTimestamp(b) - toSortTimestamp(a));
     const toDelete = all.slice(MAX_SNAPSHOTS);
-    await runTx(db, STORE_SNAPSHOTS, 'readwrite', (store) => {
-      for (const item of toDelete) store.delete(item.id);
-    });
+    for (const item of toDelete) {
+      await driver.delete(FLOOR_PLANS_COLLECTION, item.id);
+    }
   }
 
   return true;
+}
+
+/**
+ * Lists all saved floor plan snapshots in canonical TuskFish `floor_plans` collection.
+ */
+export async function listProjectSnapshots() {
+  const all = await getStorageDriver().list(FLOOR_PLANS_COLLECTION);
+  return Array.isArray(all) ? all.sort((a, b) => toSortTimestamp(b) - toSortTimestamp(a)) : [];
 }
 
 /**
@@ -101,18 +86,21 @@ export async function saveProjectSnapshot(id, payload) {
  */
 export async function loadProjectSnapshot(id) {
   if (!id) return null;
-  const db = await openDB();
-  if (!db) return null;
-  return runTx(db, STORE_SNAPSHOTS, 'readonly', (store) => store.get(id));
+  return getStorageDriver().get(FLOOR_PLANS_COLLECTION, id);
 }
 
 /**
  * Clears all stored project snapshots.
  */
 export async function clearProjectSnapshots() {
-  const db = await openDB();
-  if (!db) return false;
-  await runTx(db, STORE_SNAPSHOTS, 'readwrite', (store) => store.clear());
+  const driver = getStorageDriver();
+  if (typeof driver.clear === 'function') {
+    return driver.clear(FLOOR_PLANS_COLLECTION);
+  }
+  const all = await driver.list(FLOOR_PLANS_COLLECTION);
+  for (const item of all) {
+    await driver.delete(FLOOR_PLANS_COLLECTION, item.id);
+  }
   return true;
 }
 
@@ -121,33 +109,26 @@ export async function clearProjectSnapshots() {
  */
 export async function saveAutosaveDraft(draft) {
   if (!draft) return false;
-  const db = await openDB();
-  if (!db) return false;
-  await runTx(db, STORE_AUTOSAVE, 'readwrite', (store) =>
-    store.put({
-      key: 'active',
-      savedAt: new Date().toISOString(),
-      ...draft,
-    })
-  );
-  return true;
+  const nowIso = new Date().toISOString();
+  return getStorageDriver().setKv(AUTOSAVE_KEY, {
+    version: 1,
+    key: AUTOSAVE_KEY,
+    savedAt: nowIso,
+    updatedAt: nowIso,
+    ...draft,
+  });
 }
 
 /**
  * Loads the latest autosaved workspace draft, if any.
  */
 export async function loadAutosaveDraft() {
-  const db = await openDB();
-  if (!db) return null;
-  return runTx(db, STORE_AUTOSAVE, 'readonly', (store) => store.get('active'));
+  return getStorageDriver().getKv(AUTOSAVE_KEY, null);
 }
 
 /**
  * Clears the autosaved workspace draft.
  */
 export async function clearAutosaveDraft() {
-  const db = await openDB();
-  if (!db) return false;
-  await runTx(db, STORE_AUTOSAVE, 'readwrite', (store) => store.delete('active'));
-  return true;
+  return getStorageDriver().deleteKv(AUTOSAVE_KEY);
 }

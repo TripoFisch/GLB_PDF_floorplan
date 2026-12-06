@@ -12,6 +12,7 @@
 
 import { buildPlanData, parsePlanData } from '../plan-data-exporter.js';
 import { buildTuskFishTakeoff, dispatchTuskFishHook } from './tuskfish-hooks.js';
+import { getStorageDriver, setStorageDriver } from '../state/project-db.js';
 
 export const APP_ID = 'bay-scallop';
 export const API_VERSION = '1.0.0';
@@ -29,6 +30,9 @@ export const DEFAULT_ALLOWED_ORIGINS = [
   'https://www.tuskfish.us',
   'https://floorplan.11mosswood.us',
   'https://projectmanager.11mosswood.us',
+  'https://floorplan.tripofisch.com',
+  'https://projectmanager.tripofisch.com',
+  'https://tuskfish.tripofisch.com',
   'https://tripofisch.com',
   'https://www.tripofisch.com',
 ];
@@ -46,6 +50,7 @@ export function isTrustedOrigin(origin) {
     return true;
   }
   if (DEFAULT_ALLOWED_ORIGINS.includes(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.tripofisch\.com$/i.test(origin)) return true;
   if (Array.isArray(cfg?.allowedOrigins)) {
     return cfg.allowedOrigins.includes(origin);
   }
@@ -190,6 +195,11 @@ export function createBayScallopApi({
     importPlanData,
     navigate,
     sendTakeoffToSquid,
+    getStorageKind: () => getStorageDriver().kind || 'custom',
+    setStorageDriver: (driver) => {
+      const active = setStorageDriver(driver);
+      return { kind: active.kind || 'custom' };
+    },
   };
 
   const ALLOWED_METHODS = new Set([
@@ -203,6 +213,7 @@ export function createBayScallopApi({
     'importPlanData',
     'navigate',
     'sendTakeoffToSquid',
+    'getStorageKind',
   ]);
 
   api.invoke = async (method, params) => {
