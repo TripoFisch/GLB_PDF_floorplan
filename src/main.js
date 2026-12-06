@@ -2,7 +2,7 @@
  * Main application coordinator — wires the 4-step wizard, global controls
  * (Command Palette, Settings, Shortcuts), and step lifecycle transitions.
  */
-import { $, $$, state, getActiveFloor } from './state/app-state.js';
+import { $, $$, state, getActiveFloor, applyImportedMetadata } from './state/app-state.js';
 import { detectRooms, resolveRoomLabels } from './room-detector.js';
 import { formatDistance } from './utils/units.js';
 import { initCommandPalette } from './ui/command-palette.js';
@@ -47,7 +47,9 @@ import {
   handleSaveSVG,
   handleSavePNG,
   handleSaveDXF,
+  getExportFloorsSnapshot,
 } from './steps/export-step.js';
+import { mountBayScallopBridge } from './integrations/bridge-transport.js';
 
 const steps = {
   load: $('#step-load'),
@@ -274,6 +276,38 @@ function initApp() {
     };
     mobileMq.addEventListener?.('change', syncDrawerForViewport);
   }
+
+  mountBayScallopBridge({
+    getFloors: () => getExportFloorsSnapshot(),
+    getProjectName: () => ($('#project-name')?.value || '').trim() || 'Floor Plan',
+    getUnits: () => state.settings.units,
+    getMetadata: () => ({ ...state.exportMeta }),
+    setMetadata: (patch = {}) => {
+      if (patch.projectName && $('#project-name')) {
+        $('#project-name').value = String(patch.projectName);
+      }
+      applyImportedMetadata(patch, syncExportMetaInputs);
+    },
+    onImportPlan: (parsed) => {
+      state.modelData = null;
+      state.loadedViewportModel = null;
+      state.floorPlans = parsed.floors;
+      state.detectedFloors = parsed.floors.map((f) => ({
+        name: f.name,
+        floorHeight: f.floorHeight,
+        ceilingHeight: f.ceilingHeight,
+        sliceHeight: f.sliceHeight,
+        sliceOffset: f.sliceOffset,
+      }));
+      state.activeFloorIndex = 0;
+      state.exportPreviewIndex = 0;
+      if (parsed.projectName && $('#project-name')) $('#project-name').value = parsed.projectName;
+      if (parsed.metadata) applyImportedMetadata(parsed.metadata, syncExportMetaInputs);
+      if (state.editor) state.editor.setFloorData(state.floorPlans, { resetHistory: true, activeIndex: 0 });
+      goToStep(3);
+    },
+    onNavigateStep: (stepNum) => goToStep(stepNum),
+  });
 
   goToStep(1);
 }

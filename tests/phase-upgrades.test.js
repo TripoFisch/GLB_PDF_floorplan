@@ -18,6 +18,11 @@ import { buildDXF, buildSVG } from '../src/vector-exporter.js';
 import { buildPlanData, parsePlanData } from '../src/plan-data-exporter.js';
 import { exportPDF } from '../src/pdf-exporter.js';
 import { buildTuskFishTakeoff, dispatchTuskFishHook } from '../src/integrations/tuskfish-hooks.js';
+import {
+  BRIDGE_CHANNEL,
+  mountBayScallopBridge,
+  isTrustedOrigin,
+} from '../src/integrations/bridge-transport.js';
 import { MeshWorkerClient } from '../src/workers/mesh-worker-client.js';
 
 describe('Phase 1–3 Optimizations, Refactored Seams & TuskFish Hooks', () => {
@@ -495,5 +500,68 @@ describe('Phase 1–3 Optimizations, Refactored Seams & TuskFish Hooks', () => {
     const kinds = detected.map((d) => d.kind).sort();
     expect(kinds).toEqual(['mini_split', 'wall_ac', 'window_ac']);
     expect(detected.every((d) => d.autoDetected === true)).toBe(true);
+  });
+
+  it('mounts silent tripo-bridge-v1 RPC API for co-installed TuskFish and Bigfin Squid with strict origin allowlist', async () => {
+    const sampleFloor = {
+      name: 'Main Floor',
+      floorHeight: 0,
+      ceilingHeight: 2.74,
+      walls: [[[0, 0], [4, 0]], [[4, 0], [4, 3]], [[4, 3], [0, 3]], [[0, 3], [0, 0]]],
+      rooms: [{ name: 'Kitchen', polygon: [[0, 0], [4, 0], [4, 3], [0, 3]], area: 12, perimeter: 14 }],
+      symbols: [{ id: 's1', kind: 'sink', pos: [2, 1], hasDisposal: true }],
+      measurements: [],
+      textNotes: [],
+    };
+    const origWindow = globalThis.window;
+    const listeners = new Map();
+    const fakeWindow = {
+      location: { origin: 'https://floorplan.11mosswood.us' },
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      removeEventListener: (type) => listeners.delete(type),
+      dispatchEvent: () => true,
+    };
+    globalThis.window = fakeWindow;
+
+    let bridge = null;
+    try {
+      expect(isTrustedOrigin('https://tuskfish.us')).toBe(true);
+      expect(isTrustedOrigin('https://projectmanager.11mosswood.us')).toBe(true);
+      expect(isTrustedOrigin('http://localhost:5173')).toBe(true);
+      expect(isTrustedOrigin('https://evil.example.com')).toBe(false);
+
+      bridge = mountBayScallopBridge({
+        getFloors: () => [sampleFloor],
+        getProjectName: () => 'Bridge Test Plan',
+        getUnits: () => 'imperial',
+        getMetadata: () => ({ client: 'Homeowner', address: '11 Mosswood' }),
+      });
+
+      expect(fakeWindow.__BAY_SCALLOP_API__).toBeDefined();
+      expect(fakeWindow.__BAY_SCALLOP_API__.ping().app).toBe('bay-scallop');
+
+      const onMsg = listeners.get('message');
+      const trustedReplies = [];
+      await onMsg({
+        origin: 'https://tuskfish.us',
+        source: { postMessage: (data, origin) => trustedReplies.push({ data, origin }) },
+        data: { channel: BRIDGE_CHANNEL, target: 'bay-scallop', id: 'm1', method: 'getTakeoff' },
+      });
+      expect(trustedReplies).toHaveLength(1);
+      expect(trustedReplies[0].data.ok).toBe(true);
+      expect(trustedReplies[0].data.result.schema).toBe('tuskfish-takeoff-v1');
+      expect(trustedReplies[0].data.result.trades.plumbing.disposalCount).toBe(1);
+
+      const evilReplies = [];
+      await onMsg({
+        origin: 'https://evil.example.com',
+        source: { postMessage: (data, origin) => evilReplies.push({ data, origin }) },
+        data: { channel: BRIDGE_CHANNEL, target: 'bay-scallop', id: 'm2', method: 'getTakeoff' },
+      });
+      expect(evilReplies).toHaveLength(0);
+    } finally {
+      bridge?.unmount();
+      globalThis.window = origWindow;
+    }
   });
 });
