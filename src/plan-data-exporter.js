@@ -1,6 +1,6 @@
 import { detectRooms, resolveRoomLabels } from './room-detector.js';
 import { pointInPolygon, polygonAreaAndCentroid, polygonInteriorPoint } from './utils/geometry.js';
-import { ALLOWED_SYMBOL_KINDS, getDefaultSymbolWidth } from './utils/symbol-geometry.js';
+import { ALLOWED_SYMBOL_KINDS, ALLOWED_HVAC_PLACEMENTS, getDefaultSymbolWidth } from './utils/symbol-geometry.js';
 import { saveTextFile } from './utils/file-save.js';
 
 /**
@@ -70,11 +70,23 @@ function buildSingleFloorData(floorSpec, defaultIdx, tolerance, reusePrecomputed
         width: round(s.width || defaultW),
         swing: s.swing === -1 ? -1 : 1,
       };
-      if (s.kind === 'stairs') {
-        out.length = round(s.length || 2.8);
+      if (s.kind === 'stairs' || (s.kind === 'shower' && s.length)) {
+        out.length = round(s.length || (s.kind === 'stairs' ? 2.8 : s.width || 0.95));
       }
       if (s.note && String(s.note).trim()) {
         out.note = String(s.note).trim();
+      }
+      if (s.kind === 'sink' && s.hasDisposal) {
+        out.hasDisposal = true;
+      }
+      if (s.kind === 'heat_pump') {
+        out.placement = ALLOWED_HVAC_PLACEMENTS.has(s.placement) ? s.placement : 'ground';
+      }
+      if (s.autoDetected) {
+        out.autoDetected = true;
+      }
+      if (typeof s.photoDataUrl === 'string' && s.photoDataUrl.startsWith('data:image/')) {
+        out.photoDataUrl = s.photoDataUrl;
       }
       return out;
     }),
@@ -271,9 +283,23 @@ export function parsePlanData(jsonInput, tolerance = 0.05) {
         };
         if (s.kind === 'stairs') {
           out.length = Number(s.length) || 2.8;
+        } else if (s.kind === 'shower' && Number(s.length) > 0) {
+          out.length = Number(s.length);
         }
         if (s.note && String(s.note).trim()) {
           out.note = String(s.note).trim();
+        }
+        if (s.kind === 'sink' && s.hasDisposal) {
+          out.hasDisposal = true;
+        }
+        if (s.kind === 'heat_pump') {
+          out.placement = ALLOWED_HVAC_PLACEMENTS.has(s.placement) ? s.placement : 'ground';
+        }
+        if (s.autoDetected) {
+          out.autoDetected = true;
+        }
+        if (typeof s.photoDataUrl === 'string' && s.photoDataUrl.startsWith('data:image/')) {
+          out.photoDataUrl = s.photoDataUrl;
         }
         return out;
       });

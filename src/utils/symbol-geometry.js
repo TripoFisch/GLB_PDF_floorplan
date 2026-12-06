@@ -13,13 +13,29 @@ export const SYMBOL_CATALOG = {
   outlet:  { label: 'Outlet',        trade: 'electrical',   dxfLayer: 'ELECTRICAL', defaultWidth: 0.28, wallSnapped: true,  breaksWall: false },
   switch:  { label: 'Light Switch',  trade: 'electrical',   dxfLayer: 'ELECTRICAL', defaultWidth: 0.28, wallSnapped: true,  breaksWall: false },
   panel:   { label: 'Breaker Panel', trade: 'electrical',   dxfLayer: 'ELECTRICAL', defaultWidth: 0.55, wallSnapped: true,  breaksWall: false },
-  sink:    { label: 'Sink / Basin',  trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.65, wallSnapped: true,  breaksWall: false },
-  toilet:  { label: 'Toilet',        trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.45, wallSnapped: true,  breaksWall: false },
-  shutoff: { label: 'Water Shutoff', trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.34, wallSnapped: true,  breaksWall: false },
+  sink:       { label: 'Sink / Basin',  trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.65, wallSnapped: true,  breaksWall: false },
+  shower:     { label: 'Shower / Tub',  trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.95, wallSnapped: true,  breaksWall: false },
+  toilet:     { label: 'Toilet',        trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.45, wallSnapped: true,  breaksWall: false },
+  shutoff:    { label: 'Water Shutoff', trade: 'plumbing',     dxfLayer: 'PLUMBING',   defaultWidth: 0.34, wallSnapped: true,  breaksWall: false },
+  mini_split: { label: 'Mini-Split AC',         trade: 'hvac',         dxfLayer: 'HVAC',       defaultWidth: 0.85, wallSnapped: true,  breaksWall: false },
+  wall_ac:    { label: 'In-Wall AC',            trade: 'hvac',         dxfLayer: 'HVAC',       defaultWidth: 0.66, wallSnapped: true,  breaksWall: false },
+  window_ac:  { label: 'Window AC',             trade: 'hvac',         dxfLayer: 'HVAC',       defaultWidth: 0.58, wallSnapped: true,  breaksWall: false },
+  heat_pump:  { label: 'Heat Pump / Condenser', trade: 'hvac',         dxfLayer: 'HVAC',       defaultWidth: 0.90, wallSnapped: true,  breaksWall: false },
 };
 
 export const ALLOWED_SYMBOL_KINDS = new Set(Object.keys(SYMBOL_CATALOG));
-export const MEP_SYMBOL_KINDS = new Set(['outlet', 'switch', 'panel', 'sink', 'toilet', 'shutoff']);
+export const MEP_SYMBOL_KINDS = new Set([
+  'outlet', 'switch', 'panel',
+  'sink', 'shower', 'toilet', 'shutoff',
+  'mini_split', 'wall_ac', 'window_ac', 'heat_pump',
+]);
+
+export const HVAC_PLACEMENT_OPTIONS = [
+  { value: 'ground', label: 'Ground / Pad', short: 'GND' },
+  { value: 'wall_bracket', label: 'Hanging on Wall', short: 'WALL' },
+  { value: 'crawlspace', label: 'In Crawlspace', short: 'CRAWL' },
+];
+export const ALLOWED_HVAC_PLACEMENTS = new Set(HVAC_PLACEMENT_OPTIONS.map((o) => o.value));
 
 export function getSymbolMeta(kind) {
   return SYMBOL_CATALOG[kind] || SYMBOL_CATALOG.door;
@@ -119,7 +135,7 @@ export function computeSymbolGeometry(sym) {
     };
   }
 
-  // --- Plumbing: Sink / Basin (counter/rim rect + inner basin + drain dot) ---
+  // --- Plumbing: Sink / Basin (counter/rim rect + inner basin + drain dot + optional GD disposal badge) ---
   if (sym.kind === 'sink') {
     const w = sym.width || 0.65;
     const d = Math.max(0.42, w * 0.72);
@@ -128,11 +144,16 @@ export function computeSymbolGeometry(sym) {
     const pad = Math.min(w, d) * 0.14;
     const inner = [pt(-hw + pad, pad), pt(hw - pad, pad), pt(hw - pad, d - pad), pt(-hw + pad, d - pad)];
     const drain = pt(0, d * 0.42);
+    const disposalTag = sym.hasDisposal ? 'GD' : null;
+    const label = sym.note
+      ? (sym.hasDisposal ? `${sym.note} (GD)` : sym.note)
+      : disposalTag;
     return {
       kind: 'sink',
       trade,
       width: w,
       swing,
+      hasDisposal: Boolean(sym.hasDisposal),
       center: pt(0, d * 0.5),
       lines: [[pt(0, 0), pt(0, pad * 1.3)]],
       polygons: [
@@ -140,8 +161,37 @@ export function computeSymbolGeometry(sym) {
         { points: inner, filled: false },
       ],
       circles: [{ center: drain, radius: Math.max(0.035, Math.min(w, d) * 0.08), filled: true }],
-      labelPos: null,
-      label: null,
+      labelPos: label ? pt(0, d + 0.14) : null,
+      label,
+    };
+  }
+
+  // --- Plumbing: Shower / Tub Stall (enclosure rect + diagonal floor slope lines + center drain) ---
+  if (sym.kind === 'shower') {
+    const w = sym.width || 0.95;
+    const d = sym.length || w;
+    const hw = w * 0.5;
+    const c1 = pt(-hw, 0);
+    const c2 = pt(hw, 0);
+    const c3 = pt(hw, d);
+    const c4 = pt(-hw, d);
+    const center = pt(0, d * 0.5);
+    const drainR = Math.max(0.05, Math.min(w, d) * 0.08);
+    return {
+      kind: 'shower',
+      trade,
+      width: w,
+      length: d,
+      swing,
+      center,
+      lines: [
+        [c1, c3],
+        [c2, c4],
+      ],
+      polygons: [{ points: [c1, c2, c3, c4], filled: false }],
+      circles: [{ center, radius: drainR, filled: false }],
+      labelPos: sym.note ? pt(0, d + 0.16) : null,
+      label: sym.note || null,
     };
   }
 
@@ -190,6 +240,133 @@ export function computeSymbolGeometry(sym) {
       circles: [],
       labelPos: pt(0, offset + r + 0.14),
       label: sym.note ? sym.note : 'W',
+    };
+  }
+
+  // --- HVAC: Wall-Mounted Mini-Split AC Indoor Head ---
+  if (sym.kind === 'mini_split') {
+    const w = sym.width || 0.85;
+    const d = Math.max(0.20, w * 0.28);
+    const hw = w * 0.5;
+    const box = [pt(-hw, 0), pt(hw, 0), pt(hw, d), pt(-hw, d)];
+    return {
+      kind: 'mini_split',
+      trade,
+      width: w,
+      swing,
+      center: pt(0, d * 0.5),
+      lines: [
+        [pt(-hw * 0.82, d * 0.56), pt(hw * 0.82, d * 0.56)],
+        [pt(-hw * 0.82, d * 0.80), pt(hw * 0.82, d * 0.80)],
+      ],
+      polygons: [{ points: box, filled: false }],
+      circles: [],
+      labelPos: pt(0, d + 0.16),
+      label: sym.note ? sym.note : 'MS',
+    };
+  }
+
+  // --- HVAC: Through-Wall / In-Wall AC Sleeve Unit ---
+  if (sym.kind === 'wall_ac') {
+    const w = sym.width || 0.66;
+    const d = Math.max(0.40, w * 0.62);
+    const hw = w * 0.5;
+    const vOut = -d * 0.45;
+    const vIn = d * 0.55;
+    const box = [pt(-hw, vOut), pt(hw, vOut), pt(hw, vIn), pt(-hw, vIn)];
+    return {
+      kind: 'wall_ac',
+      trade,
+      width: w,
+      swing,
+      center: pt(0, (vOut + vIn) * 0.5),
+      lines: [
+        [pt(-hw, 0), pt(hw, 0)],
+        [pt(-hw, vOut), pt(hw, 0)],
+        [pt(hw, vOut), pt(-hw, 0)],
+        [pt(-hw * 0.78, vIn * 0.58), pt(hw * 0.78, vIn * 0.58)],
+      ],
+      polygons: [{ points: box, filled: false }],
+      circles: [],
+      labelPos: pt(0, vIn + 0.16),
+      label: sym.note ? sym.note : 'AC',
+    };
+  }
+
+  // --- HVAC: Window-Mounted AC Unit (with side sash wings) ---
+  if (sym.kind === 'window_ac') {
+    const w = sym.width || 0.58;
+    const d = Math.max(0.40, w * 0.68);
+    const hw = w * 0.5;
+    const wing = 0.14;
+    const vOut = -d * 0.45;
+    const vIn = d * 0.55;
+    const box = [pt(-hw, vOut), pt(hw, vOut), pt(hw, vIn), pt(-hw, vIn)];
+    return {
+      kind: 'window_ac',
+      trade,
+      width: w,
+      swing,
+      center: pt(0, (vOut + vIn) * 0.5),
+      lines: [
+        [pt(-hw - wing, 0), pt(-hw, 0)],
+        [pt(hw, 0), pt(hw + wing, 0)],
+        [pt(-hw - wing, -0.05), pt(-hw - wing, 0.05)],
+        [pt(hw + wing, -0.05), pt(hw + wing, 0.05)],
+        [pt(-hw * 0.78, vIn * 0.55), pt(hw * 0.78, vIn * 0.55)],
+        [pt(-hw * 0.78, vOut * 0.55), pt(hw * 0.78, vOut * 0.55)],
+      ],
+      polygons: [{ points: box, filled: false }],
+      circles: [],
+      labelPos: pt(0, vIn + 0.16),
+      label: sym.note ? sym.note : 'WAC',
+    };
+  }
+
+  // --- HVAC: Outdoor Heat Pump / Split Condenser Unit (Ground Pad, Hanging on Wall, or Crawlspace) ---
+  if (sym.kind === 'heat_pump') {
+    const w = sym.width || 0.90;
+    const d = Math.max(0.38, w * 0.48);
+    const hw = w * 0.5;
+    const placement = ALLOWED_HVAC_PLACEMENTS.has(sym.placement) ? sym.placement : 'ground';
+    const standOff = placement === 'wall_bracket' ? 0.10 : placement === 'ground' ? 0.14 : 0.04;
+    const v0 = standOff;
+    const v1 = standOff + d;
+    const c1 = pt(-hw, v0);
+    const c2 = pt(hw, v0);
+    const c3 = pt(hw, v1);
+    const c4 = pt(-hw, v1);
+    const center = pt(0, (v0 + v1) * 0.5);
+    const fanR = Math.min(w, d) * 0.34;
+    const lines = [];
+    if (placement === 'wall_bracket') {
+      lines.push(
+        [pt(-hw * 0.62, 0), pt(-hw * 0.62, v0)],
+        [pt(hw * 0.62, 0), pt(hw * 0.62, v0)]
+      );
+    } else if (placement === 'crawlspace') {
+      lines.push([c1, c3], [c2, c4]);
+    }
+    // Fan cross-blades inside condenser circle
+    const fDiag = fanR * 0.7;
+    lines.push(
+      [pt(-fDiag, (v0 + v1) * 0.5 - fDiag), pt(fDiag, (v0 + v1) * 0.5 + fDiag)],
+      [pt(-fDiag, (v0 + v1) * 0.5 + fDiag), pt(fDiag, (v0 + v1) * 0.5 - fDiag)]
+    );
+    const shortTag = placement === 'wall_bracket' ? 'WALL' : placement === 'crawlspace' ? 'CRAWL' : 'GND';
+    const label = sym.note ? `${sym.note} (${shortTag})` : `HP (${shortTag})`;
+    return {
+      kind: 'heat_pump',
+      trade,
+      width: w,
+      swing,
+      placement,
+      center,
+      lines,
+      polygons: [{ points: [c1, c2, c3, c4], filled: false }],
+      circles: [{ center, radius: fanR, filled: false }],
+      labelPos: pt(0, v1 + 0.17),
+      label,
     };
   }
 

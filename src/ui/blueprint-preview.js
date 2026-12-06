@@ -4,7 +4,7 @@
  */
 import { getPaperDimensions, formatScaleLabel, computeBlueprintScale, computeScaleBar } from '../utils/blueprint-layout.js';
 import { formatDistance, formatArea } from '../utils/geometry.js';
-import { computeSymbolGeometry, MEP_SYMBOL_KINDS } from '../utils/symbol-geometry.js';
+import { computeSymbolGeometry, MEP_SYMBOL_KINDS, getSymbolMeta } from '../utils/symbol-geometry.js';
 import { resolveRoomLabels } from '../room-detector.js';
 import { renderEmptyState } from './empty-states.js';
 
@@ -77,10 +77,14 @@ export function renderBlueprintPreview(container, opts) {
   container.style.aspectRatio = `${paper.width} / ${paper.height}`;
 
   const baseMargin = { top: 20, right: 20, bottom: 35, left: 20 };
+  const photoSymbols = symbols.filter(
+    (s) => typeof s.photoDataUrl === 'string' && s.photoDataUrl.startsWith('data:image/')
+  );
   const hasSchedule = Boolean(includeRoomSchedule && labeledRooms.length > 0);
+  const hasRightCol = hasSchedule || photoSymbols.length > 0;
   const scheduleWidth = 58;
   const scheduleGap = 4;
-  const margin = hasSchedule
+  const margin = hasRightCol
     ? { ...baseMargin, right: baseMargin.right + scheduleWidth + scheduleGap }
     : baseMargin;
 
@@ -176,8 +180,8 @@ export function renderBlueprintPreview(container, opts) {
   for (const sym of symbols) {
     const g = computeSymbolGeometry(sym);
     if (MEP_SYMBOL_KINDS.has(g.kind)) {
-      const stroke = g.trade === 'electrical' ? '#b45309' : '#0e7490';
-      const tint = g.trade === 'electrical' ? '#fef3c7' : '#ecfeff';
+      const stroke = g.trade === 'electrical' ? '#b45309' : g.trade === 'hvac' ? '#6d28d9' : '#0e7490';
+      const tint = g.trade === 'electrical' ? '#fef3c7' : g.trade === 'hvac' ? '#f3e8ff' : '#ecfeff';
       for (const poly of g.polygons || []) {
         const pts = poly.points.map(([x, y]) => {
           const p = toPage(x, y);
@@ -202,7 +206,7 @@ export function renderBlueprintPreview(container, opts) {
           fill: c.filled ? stroke : tint, stroke, 'stroke-width': 0.3,
         }));
       }
-      const labelText = sym.note || g.label;
+      const labelText = g.label || sym.note;
       const labelAnchor = g.labelPos || (sym.note ? g.center : null);
       if (labelText && labelAnchor) {
         const lp = toPage(labelAnchor[0], labelAnchor[1]);
@@ -368,21 +372,25 @@ export function renderBlueprintPreview(container, opts) {
 
   svg.appendChild(drawingGroup);
 
-  // Room Schedule Table on right side
+  // Right-side column: Room Schedule Table & Utility / Breaker Panel Photo Callouts
+  const schedX = paper.width - baseMargin.right - scheduleWidth + 2;
+  const schedW = scheduleWidth - 2;
+  let rightColY = baseMargin.top;
+  const rightColBottom = baseMargin.top + outerHeight - 10;
+
   if (hasSchedule) {
-    const schedX = paper.width - baseMargin.right - scheduleWidth + 2;
-    const schedW = scheduleWidth - 2;
     const rowH = 5.5;
     const headerH = 7;
-    const maxRows = Math.max(1, Math.floor((outerHeight - 10 - headerH - rowH - 2) / rowH));
+    const maxSchedH = photoSymbols.length > 0 ? Math.max(30, outerHeight - 10 - 58) : (outerHeight - 10);
+    const maxRows = Math.max(1, Math.floor((maxSchedH - headerH - rowH - 2) / rowH));
     const visibleRooms = labeledRooms.slice(0, maxRows);
     const totalH = headerH + visibleRooms.length * rowH + rowH;
 
-    svg.appendChild(svgEl('rect', { x: schedX, y: baseMargin.top, width: schedW, height: totalH, fill: '#f8fafc', stroke: '#0f172a', 'stroke-width': 0.35 }));
-    svg.appendChild(svgEl('rect', { x: schedX, y: baseMargin.top, width: schedW, height: headerH, fill: '#e2e8f0', stroke: '#0f172a', 'stroke-width': 0.35 }));
-    svg.appendChild(svgEl('text', { x: schedX + 2.5, y: baseMargin.top + 4.7, 'font-size': 3.2, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a' }, 'ROOM SCHEDULE'));
+    svg.appendChild(svgEl('rect', { x: schedX, y: rightColY, width: schedW, height: totalH, fill: '#f8fafc', stroke: '#0f172a', 'stroke-width': 0.35 }));
+    svg.appendChild(svgEl('rect', { x: schedX, y: rightColY, width: schedW, height: headerH, fill: '#e2e8f0', stroke: '#0f172a', 'stroke-width': 0.35 }));
+    svg.appendChild(svgEl('text', { x: schedX + 2.5, y: rightColY + 4.7, 'font-size': 3.2, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a' }, 'ROOM SCHEDULE'));
 
-    let cy = baseMargin.top + headerH;
+    let cy = rightColY + headerH;
     visibleRooms.forEach((room) => {
       const rawName = room.displayName || room.name || 'Room';
       const name = rawName.length > 16 ? `${rawName.slice(0, 15)}…` : rawName;
@@ -396,6 +404,45 @@ export function renderBlueprintPreview(container, opts) {
     svg.appendChild(svgEl('line', { x1: schedX, y1: cy, x2: schedX + schedW, y2: cy, stroke: '#0f172a', 'stroke-width': 0.3 }));
     svg.appendChild(svgEl('text', { x: schedX + 2.5, y: cy + 3.9, 'font-size': 2.9, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a' }, `TOTAL (${labeledRooms.length})`));
     svg.appendChild(svgEl('text', { x: schedX + schedW - 2.5, y: cy + 3.9, 'text-anchor': 'end', 'font-size': 2.9, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#0f172a' }, formatArea(totalAreaSched, units)));
+    rightColY += totalH + 4;
+  }
+
+  if (photoSymbols.length > 0) {
+    const availH = rightColBottom - rightColY;
+    const gap = 3;
+    let count = Math.min(3, photoSymbols.length);
+    while (count > 1 && (availH - (count - 1) * gap) / count < 24) {
+      count--;
+    }
+    const cardH = Math.min(54, (availH - (count - 1) * gap) / Math.max(1, count));
+    if (cardH >= 18) {
+      const headerH = 6;
+      let py = rightColY;
+      for (const sym of photoSymbols.slice(0, count)) {
+        const meta = getSymbolMeta(sym.kind);
+        const rawTitle = `${meta.label.toUpperCase()} PHOTO${sym.note ? ` · ${sym.note}` : ''}`;
+        const title = rawTitle.length > 26 ? `${rawTitle.slice(0, 25)}…` : rawTitle;
+        svg.appendChild(svgEl('rect', { x: schedX, y: py, width: schedW, height: cardH, fill: '#ffffff', stroke: '#0f172a', 'stroke-width': 0.35 }));
+        svg.appendChild(svgEl('rect', { x: schedX, y: py, width: schedW, height: headerH, fill: '#e2e8f0', stroke: '#0f172a', 'stroke-width': 0.35 }));
+        svg.appendChild(svgEl('text', {
+          x: schedX + 2.2,
+          y: py + 4.1,
+          'font-size': 2.6,
+          'font-weight': 700,
+          'font-family': 'sans-serif',
+          fill: '#0f172a',
+        }, title));
+        svg.appendChild(svgEl('image', {
+          href: sym.photoDataUrl,
+          x: schedX + 1.5,
+          y: py + headerH + 1.5,
+          width: schedW - 3,
+          height: Math.max(8, cardH - headerH - 3),
+          preserveAspectRatio: 'xMidYMid meet',
+        }));
+        py += cardH + gap;
+      }
+    }
   }
 
   // North Arrow

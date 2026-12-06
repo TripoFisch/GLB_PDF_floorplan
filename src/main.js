@@ -36,6 +36,7 @@ import {
   handleAutoStraighten,
   handleRotate90,
   handleCleanIntersections,
+  handleAutoDetectACUnits,
   addBlankFloor,
 } from './steps/edit-step.js';
 import {
@@ -197,6 +198,7 @@ function initApp() {
         handleAutoStraighten,
         handleRotate90,
         handleCleanIntersections,
+        handleAutoDetectACUnits,
         applyMultiSliceFurnitureFilter,
         addBlankFloor,
         recordCurrentPlanInRecent,

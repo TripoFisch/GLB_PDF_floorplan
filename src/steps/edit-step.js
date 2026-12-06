@@ -332,10 +332,12 @@ export function syncSliceSliderToActiveFloor() {
   const slider = $('#slice-height-slider');
   const sliderValue = $('#slice-height-value');
   const filterBtn = $('#btn-filter-furniture');
+  const detectAcBtn = $('#btn-auto-detect-ac');
   const floor = getActiveFloor();
   const hasModel = Boolean(state.modelData && floor);
   if (slider) slider.disabled = !hasModel;
   if (filterBtn) filterBtn.disabled = !hasModel;
+  if (detectAcBtn) detectAcBtn.disabled = !hasModel;
 
   if (floor) {
     const offset = typeof floor.sliceOffset === 'number'
@@ -562,6 +564,46 @@ export function handleCleanIntersections() {
   }
 }
 
+export async function handleAutoDetectACUnits() {
+  const utilPop = $('#utilities-popover');
+  if (utilPop && !utilPop.hidden) {
+    utilPop.hidden = true;
+    $('#btn-utilities')?.setAttribute('aria-expanded', 'false');
+  }
+  const floor = getActiveFloor();
+  if (!state.modelData?.meshes?.length || !floor) {
+    showSettingsToast($('#app-toast'), '3D scan required', 'Load a 3D scan for auto-detection, or place AC units manually from Utilities ▾.');
+    return 0;
+  }
+  const editor = ensureEditor();
+  const walls = editor.doc.getVisibleWalls();
+  const { detectWallMountedACUnits } = await import('../cross-section.js');
+  const detected = detectWallMountedACUnits(
+    state.modelData.meshes,
+    floor.floorHeight ?? 0,
+    floor.ceilingHeight ?? (floor.floorHeight ?? 0) + 2.74,
+    walls,
+    state.upAxis || '+y',
+    { existingSymbols: editor.doc.symbols }
+  );
+  const added = editor.addDetectedSymbols(detected);
+  if (added > 0) {
+    showSettingsToast(
+      $('#app-toast'),
+      `Detected ${added} AC ${added === 1 ? 'unit' : 'units'}`,
+      'Review placement or press Ctrl+Z to undo.'
+    );
+    stepHooks.recordCurrentPlanInRecent?.();
+  } else {
+    showSettingsToast(
+      $('#app-toast'),
+      'No wall-mounted AC units found',
+      'You can place Mini-Split, In-Wall, Window AC, or Heat Pump units manually from Utilities ▾.'
+    );
+  }
+  return added;
+}
+
 export function selectTool(tool) {
   $$('.btn-tool[data-tool], .btn-utility-tool[data-tool]').forEach((b) => b.classList.remove('active'));
   $(`.btn-tool[data-tool="${tool}"], .btn-utility-tool[data-tool="${tool}"]`)?.classList.add('active');
@@ -603,6 +645,7 @@ export function bindEditStepEvents({ goToStep, recordCurrentPlanInRecent }) {
   $('#btn-auto-straighten')?.addEventListener('click', handleAutoStraighten);
   $('#btn-rotate-90')?.addEventListener('click', handleRotate90);
   $('#btn-filter-furniture')?.addEventListener('click', applyMultiSliceFurnitureFilter);
+  $('#btn-auto-detect-ac')?.addEventListener('click', handleAutoDetectACUnits);
 
   $('#btn-insert-room')?.addEventListener('click', () => {
     ensureEditor().insertRoomTemplate(4, 3);

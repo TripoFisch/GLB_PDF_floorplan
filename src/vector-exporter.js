@@ -89,8 +89,8 @@ export function buildSVG({
     for (const sym of symbols) {
       const g = computeSymbolGeometry(sym);
       if (MEP_SYMBOL_KINDS.has(g.kind)) {
-        const stroke = g.trade === 'electrical' ? '#b45309' : '#0e7490';
-        const tint = g.trade === 'electrical' ? '#fef3c7' : '#ecfeff';
+        const stroke = g.trade === 'electrical' ? '#b45309' : g.trade === 'hvac' ? '#6d28d9' : '#0e7490';
+        const tint = g.trade === 'electrical' ? '#fef3c7' : g.trade === 'hvac' ? '#f3e8ff' : '#ecfeff';
         for (const poly of g.polygons || []) {
           const pts = poly.points.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(' ');
           lines.push(`    <polygon points="${pts}" fill="${poly.filled ? stroke : tint}" stroke="${stroke}" stroke-width="0.03" />`);
@@ -101,7 +101,7 @@ export function buildSVG({
         for (const c of g.circles || []) {
           lines.push(`    <circle cx="${c.center[0].toFixed(4)}" cy="${c.center[1].toFixed(4)}" r="${c.radius.toFixed(4)}" fill="${c.filled ? stroke : tint}" stroke="${stroke}" stroke-width="0.03" />`);
         }
-        const labelText = sym.note || g.label;
+        const labelText = g.label || sym.note;
         const labelAnchor = g.labelPos || (sym.note ? g.center : null);
         if (labelText && labelAnchor) {
           lines.push(`    <text x="${labelAnchor[0].toFixed(4)}" y="${labelAnchor[1].toFixed(4)}" font-size="0.16" font-weight="700" font-family="sans-serif" text-anchor="middle" dominant-baseline="central" fill="${stroke}">${escapeXml(labelText)}</text>`);
@@ -256,7 +256,7 @@ function emitFloorEntitiesDXF(floor, { offsetX = 0, units, scaleFactor, textHeig
         pushPair(30, 0);
         pushPair(40, (c.radius * scaleFactor).toFixed(4));
       }
-      const labelText = sym.note || g.label;
+      const labelText = g.label || sym.note;
       const labelAnchor = g.labelPos || (sym.note ? g.center : null);
       if (labelText && labelAnchor) {
         emitText(layer, labelAnchor[0], labelAnchor[1], labelText);
@@ -364,6 +364,7 @@ export function buildDXF({ floor, floors, units = 'imperial' }) {
     ['STAIRS', 1],
     ['ELECTRICAL', 40],
     ['PLUMBING', 140],
+    ['HVAC', 200],
     ['ROOMS', 4],
     ['DIMENSIONS', 8],
     ['NOTES', 2],

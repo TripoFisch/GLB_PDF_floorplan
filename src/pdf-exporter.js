@@ -4,7 +4,7 @@
  */
 import { jsPDF } from 'jspdf';
 import { formatDistance, formatArea } from './utils/geometry.js';
-import { computeSymbolGeometry, MEP_SYMBOL_KINDS } from './utils/symbol-geometry.js';
+import { computeSymbolGeometry, MEP_SYMBOL_KINDS, getSymbolMeta } from './utils/symbol-geometry.js';
 import { saveBlobFile } from './utils/file-save.js';
 import { resolveRoomLabels } from './room-detector.js';
 import {
@@ -32,7 +32,11 @@ function drawPDFSymbol(doc, sym, toPage, mmPerMeter) {
   const g = computeSymbolGeometry(sym);
 
   if (MEP_SYMBOL_KINDS.has(g.kind)) {
-    const rgb = g.trade === 'electrical' ? [180, 83, 9] : [14, 116, 144];
+    const rgb = g.trade === 'electrical'
+      ? [180, 83, 9]
+      : g.trade === 'hvac'
+        ? [109, 40, 217]
+        : [14, 116, 144];
     doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
     doc.setLineWidth(0.3);
 
@@ -62,7 +66,7 @@ function drawPDFSymbol(doc, sym, toPage, mmPerMeter) {
         doc.circle(pc.x, pc.y, rMm, 'FD');
       }
     }
-    const labelText = sym.note || g.label;
+    const labelText = g.label || sym.note;
     const labelAnchor = g.labelPos || (sym.note ? g.center : null);
     if (labelText && labelAnchor) {
       const lp = toPage(labelAnchor[0], labelAnchor[1]);
@@ -256,6 +260,75 @@ function drawPDFRoomSchedule(doc, labeledRooms, x, y, width, maxHeight, units) {
   doc.setTextColor(15, 23, 42);
   doc.text(`TOTAL (${labeledRooms.length})`, x + 2.5, cy + 3.9);
   doc.text(formatArea(totalArea, units), x + width - 2.5, cy + 3.9, { align: 'right' });
+  return totalH;
+}
+
+/**
+ * Draw framed photo callout boxes (e.g., Breaker Panel / Fuse Box inside photo) in the right column.
+ */
+function drawPDFPhotoCallouts(doc, photoSymbols, x, startY, width, maxHeight) {
+  if (!photoSymbols.length || maxHeight < 18) return;
+  const gap = 3;
+  let count = Math.min(3, photoSymbols.length);
+  while (count > 1 && (maxHeight - (count - 1) * gap) / count < 24) {
+    count--;
+  }
+  const cardH = Math.min(54, (maxHeight - (count - 1) * gap) / Math.max(1, count));
+  if (cardH < 18) return;
+
+  const headerH = 6;
+  let py = startY;
+  for (const sym of photoSymbols.slice(0, count)) {
+    const meta = getSymbolMeta(sym.kind);
+    const rawTitle = `${meta.label.toUpperCase()} PHOTO${sym.note ? ` · ${sym.note}` : ''}`;
+    const title = rawTitle.length > 26 ? `${rawTitle.slice(0, 25)}…` : rawTitle;
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.35);
+    doc.setFillColor(255, 255, 255);
+    doc.rect(x, py, width, cardH, 'FD');
+
+    doc.setFillColor(226, 232, 240);
+    doc.rect(x, py, width, headerH, 'FD');
+
+    doc.setFontSize(5.4);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(title, x + 2.2, py + 4.1);
+
+    const boxX = x + 1.5;
+    const boxY = py + headerH + 1.5;
+    const boxW = width - 3;
+    const boxH = Math.max(8, cardH - headerH - 3);
+
+    try {
+      const imgType = sym.photoDataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      let drawW = boxW;
+      let drawH = boxH;
+      let drawX = boxX;
+      let drawY = boxY;
+      if (typeof doc.getImageProperties === 'function') {
+        const props = doc.getImageProperties(sym.photoDataUrl);
+        if (props && props.width > 0 && props.height > 0) {
+          const imgRatio = props.width / props.height;
+          const boxRatio = boxW / boxH;
+          if (imgRatio > boxRatio) {
+            drawW = boxW;
+            drawH = boxW / imgRatio;
+            drawY = boxY + (boxH - drawH) / 2;
+          } else {
+            drawH = boxH;
+            drawW = boxH * imgRatio;
+            drawX = boxX + (boxW - drawW) / 2;
+          }
+        }
+      }
+      doc.addImage(sym.photoDataUrl, imgType, drawX, drawY, drawW, drawH);
+    } catch {
+      // Ignore malformed photo payloads cleanly without aborting PDF generation
+    }
+    py += cardH + gap;
+  }
 }
 
 /**
@@ -300,10 +373,14 @@ export function exportPDF(options) {
     const textNotes = floor.textNotes || [];
     const labeledRooms = resolveRoomLabels(rooms, textNotes);
 
+    const photoSymbols = symbols.filter(
+      (s) => typeof s.photoDataUrl === 'string' && s.photoDataUrl.startsWith('data:image/')
+    );
     const hasSchedule = Boolean(includeRoomSchedule && labeledRooms.length > 0);
+    const hasRightCol = hasSchedule || photoSymbols.length > 0;
     const scheduleWidth = 58;
     const scheduleGap = 4;
-    const margin = hasSchedule
+    const margin = hasRightCol
       ? { ...baseMargin, right: baseMargin.right + scheduleWidth + scheduleGap }
       : baseMargin;
 
@@ -449,10 +526,20 @@ export function exportPDF(options) {
       }
     }
 
-    // === Room Schedule Table ===
+    // === Right-Side Column: Room Schedule & Attached Utility / Panel Photos ===
+    const schedX = paper.width - baseMargin.right - scheduleWidth + 2;
+    const schedW = scheduleWidth - 2;
+    let rightColY = baseMargin.top;
+    const rightColBottom = baseMargin.top + outerHeight - 10;
+
     if (hasSchedule) {
-      const schedX = paper.width - baseMargin.right - scheduleWidth + 2;
-      drawPDFRoomSchedule(doc, labeledRooms, schedX, baseMargin.top, scheduleWidth - 2, outerHeight - 10, units);
+      const maxSchedH = photoSymbols.length > 0 ? Math.max(30, outerHeight - 10 - 58) : (outerHeight - 10);
+      const schedH = drawPDFRoomSchedule(doc, labeledRooms, schedX, rightColY, schedW, maxSchedH, units);
+      rightColY += schedH + 4;
+    }
+
+    if (photoSymbols.length > 0) {
+      drawPDFPhotoCallouts(doc, photoSymbols, schedX, rightColY, schedW, rightColBottom - rightColY);
     }
 
     // === North Arrow ===

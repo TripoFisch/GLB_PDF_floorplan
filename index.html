@@ -243,7 +243,7 @@
             <div class="toolbar-spacer"></div>
             <div class="toolbar-group">
               <div class="utilities-menu-wrap">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-utilities" aria-expanded="false" aria-haspopup="true" title="Place Electrical & Plumbing utility markers">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-utilities" aria-expanded="false" aria-haspopup="true" title="Place Electrical, Plumbing &amp; HVAC utility markers">
                   Utilities ▾
                 </button>
                 <div class="layers-popover utilities-popover" id="utilities-popover" hidden>
@@ -253,8 +253,15 @@
                   <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="panel">Breaker Panel</button>
                   <div class="layers-popover-title" style="margin-top: 6px;">Plumbing</div>
                   <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="sink">Sink / Basin</button>
+                  <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="shower">Shower / Tub</button>
                   <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="toilet">Toilet</button>
                   <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="shutoff">Water Shutoff</button>
+                  <div class="layers-popover-title" style="margin-top: 6px;">HVAC / AC</div>
+                  <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="mini_split">Mini-Split AC</button>
+                  <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="wall_ac">In-Wall AC</button>
+                  <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="window_ac">Window AC</button>
+                  <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" data-tool="heat_pump">Heat Pump / Outdoor</button>
+                  <button type="button" class="btn btn-secondary btn-xs btn-utility-tool" id="btn-auto-detect-ac" title="Automatically scan loaded 3D mesh for wall-mounted mini-split &amp; in-wall/window AC units" disabled>Auto-Detect AC (3D)</button>
                 </div>
               </div>
               <div class="layers-menu-wrap">

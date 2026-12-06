@@ -2376,12 +2376,12 @@ kbd {
 }
 
 
-/* --- Utilities (Electrical / Plumbing) Popover & Canvas Markers --- */
+/* --- Utilities (Electrical / Plumbing / HVAC) Popover & Canvas Markers --- */
 .utilities-menu-wrap {
   position: relative;
 }
 .utilities-popover {
-  min-width: 170px;
+  min-width: 192px;
 }
 .btn-utility-tool {
   width: 100%;
@@ -2392,6 +2392,29 @@ kbd {
   background: var(--accent-blue);
   border-color: var(--accent-blue);
   color: #fff;
+}
+.prop-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.prop-select {
+  height: 26px;
+  padding: 2px 24px 2px 8px;
+  font-size: var(--text-xs);
+  width: auto;
+}
+.prop-photo-thumb {
+  height: 24px;
+  max-width: 44px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid var(--border-default);
+  background: #0f172a;
 }
 .symbol-mep-shape,
 .symbol-mep-line {

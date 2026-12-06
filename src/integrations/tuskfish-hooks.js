@@ -5,9 +5,10 @@
  *   - Painting & Drywall (gross/net wall area, ceiling area, open-wall fallback)
  *   - Trim & Carpentry (baseboard linear length minus openings, crown, door/window casing, stairs)
  *   - Flooring (floor area, perimeter, room list)
- *   - Electrical (outlets, switches, breaker panels, panel-to-fixture run distance estimates)
- *   - Plumbing (sinks, toilets, water shutoffs, shutoff-to-fixture run distance estimates)
- *   - Homeowner annotations (manual measurements, room notes, fixture notes)
+ *   - Electrical (outlets, switches, breaker panels, panel photos, disposals, HVAC power runs)
+ *   - Plumbing (sinks, InSinkErator disposals, showers/tubs, toilets, water shutoffs, run estimates)
+ *   - HVAC (mini-split indoor heads, in-wall/window AC units, outdoor heat pumps by ground/wall/crawlspace placement & line-set runs)
+ *   - Homeowner annotations (manual measurements, room notes, fixture notes, attached reference photos)
  */
 import { resolveRoomLabels } from '../room-detector.js';
 import { distancePointToPoint, pointInPolygon } from '../utils/geometry.js';
@@ -82,15 +83,25 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
   let outletCount = 0;
   let switchCount = 0;
   let panelCount = 0;
+  let panelPhotoCount = 0;
   let sinkCount = 0;
+  let disposalCount = 0;
+  let showerCount = 0;
   let toiletCount = 0;
   let shutoffCount = 0;
+  let miniSplitCount = 0;
+  let wallAcCount = 0;
+  let windowAcCount = 0;
+  let heatPumpCount = 0;
+  const hvacPlacementCounts = { ground: 0, wall_bracket: 0, crawlspace: 0 };
 
   const roomTakeoffs = [];
   const electricalPanels = [];
   const electricalFixtures = [];
   const plumbingShutoffs = [];
   const plumbingFixtures = [];
+  const hvacOutdoorUnits = [];
+  const hvacIndoorUnits = [];
   const manualMeasurements = [];
   const allTextNotes = [];
   const allSymbolNotes = [];
@@ -138,12 +149,14 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
       });
     }
 
-    // First pass on floor symbols: locate electrical panels & water shutoffs for run-distance math
+    // First pass on floor symbols: locate panels, water shutoffs, and outdoor heat pumps for run-distance math
     const floorPanels = [];
     const floorShutoffs = [];
+    const floorHeatPumps = [];
     const symbols = floor.symbols || [];
     for (const sym of symbols) {
       const roomName = findContainingRoomName(sym.pos, labeledRooms);
+      const hasPhoto = typeof sym.photoDataUrl === 'string' && sym.photoDataUrl.startsWith('data:image/');
       if (sym.note && String(sym.note).trim()) {
         allSymbolNotes.push({
           floorName,
@@ -155,12 +168,14 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
 
       if (sym.kind === 'panel') {
         panelCount++;
+        if (hasPhoto) panelPhotoCount++;
         const entry = {
           id: sym.id || null,
           floorName,
           room: roomName,
           pos: [r2(sym.pos[0]), r2(sym.pos[1])],
           note: sym.note || '',
+          hasPhoto,
           defaultLabel: 'Breaker Panel',
         };
         floorPanels.push(entry);
@@ -170,6 +185,7 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
           room: roomName,
           pos: entry.pos,
           note: entry.note,
+          hasPhoto,
         });
       } else if (sym.kind === 'shutoff') {
         shutoffCount++;
@@ -179,6 +195,7 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
           room: roomName,
           pos: [r2(sym.pos[0]), r2(sym.pos[1])],
           note: sym.note || '',
+          hasPhoto,
           defaultLabel: 'Water Shutoff',
         };
         floorShutoffs.push(entry);
@@ -188,13 +205,45 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
           room: roomName,
           pos: entry.pos,
           note: entry.note,
+          hasPhoto,
         });
+      } else if (sym.kind === 'heat_pump') {
+        heatPumpCount++;
+        const placement = sym.placement === 'wall_bracket' || sym.placement === 'crawlspace' ? sym.placement : 'ground';
+        hvacPlacementCounts[placement]++;
+        const entry = {
+          id: sym.id || null,
+          floorName,
+          room: roomName,
+          pos: [r2(sym.pos[0]), r2(sym.pos[1])],
+          placement,
+          note: sym.note || '',
+          hasPhoto,
+          defaultLabel: `Heat Pump (${placement})`,
+        };
+        floorHeatPumps.push(entry);
       }
     }
 
-    // Second pass on floor symbols: count openings, trim, and MEP fixtures + routing distances
+    // Record outdoor heat pumps with panel power-run estimates
+    for (const hp of floorHeatPumps) {
+      hvacOutdoorUnits.push({
+        id: hp.id,
+        kind: 'heat_pump',
+        floorName: hp.floorName,
+        room: hp.room,
+        pos: hp.pos,
+        placement: hp.placement,
+        note: hp.note,
+        hasPhoto: hp.hasPhoto,
+        nearestPanelRun: estimateNearestSourceRun(hp.pos, floorPanels),
+      });
+    }
+
+    // Second pass on floor symbols: count openings, trim, and MEP/HVAC fixtures + routing distances
     for (const sym of symbols) {
       const roomName = findContainingRoomName(sym.pos, labeledRooms);
+      const hasPhoto = typeof sym.photoDataUrl === 'string' && sym.photoDataUrl.startsWith('data:image/');
 
       if (sym.kind === 'door') {
         const w = sym.width || 0.9;
@@ -227,9 +276,16 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
           note: sym.note || '',
           nearestPanelRun: estimateNearestSourceRun(sym.pos, floorPanels),
         });
-      } else if (sym.kind === 'sink' || sym.kind === 'toilet') {
-        if (sym.kind === 'sink') sinkCount++;
-        else toiletCount++;
+      } else if (sym.kind === 'sink' || sym.kind === 'shower' || sym.kind === 'toilet') {
+        const hasDisposal = sym.kind === 'sink' && Boolean(sym.hasDisposal);
+        if (sym.kind === 'sink') {
+          sinkCount++;
+          if (hasDisposal) disposalCount++;
+        } else if (sym.kind === 'shower') {
+          showerCount++;
+        } else {
+          toiletCount++;
+        }
         plumbingFixtures.push({
           id: sym.id || null,
           kind: sym.kind,
@@ -237,7 +293,24 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
           room: roomName,
           pos: [r2(sym.pos[0]), r2(sym.pos[1])],
           note: sym.note || '',
+          ...(sym.kind === 'sink' ? { hasDisposal } : {}),
           nearestShutoffRun: estimateNearestSourceRun(sym.pos, floorShutoffs),
+        });
+      } else if (sym.kind === 'mini_split' || sym.kind === 'wall_ac' || sym.kind === 'window_ac') {
+        if (sym.kind === 'mini_split') miniSplitCount++;
+        else if (sym.kind === 'wall_ac') wallAcCount++;
+        else windowAcCount++;
+        hvacIndoorUnits.push({
+          id: sym.id || null,
+          kind: sym.kind,
+          floorName,
+          room: roomName,
+          pos: [r2(sym.pos[0]), r2(sym.pos[1])],
+          note: sym.note || '',
+          autoDetected: Boolean(sym.autoDetected),
+          hasPhoto,
+          nearestOutdoorUnitRun: sym.kind === 'mini_split' ? estimateNearestSourceRun(sym.pos, floorHeatPumps) : null,
+          nearestPanelRun: estimateNearestSourceRun(sym.pos, floorPanels),
         });
       }
     }
@@ -270,7 +343,14 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
   const baseboardLinearM = Math.max(0, effectiveBaseboardSourceM - totalDoorArchWidthM);
 
   const hasClosedRooms = roomTakeoffs.length > 0;
-  const isIncompletePlan = !hasClosedRooms && (totalWallSegments > 0 || electricalFixtures.length > 0 || plumbingFixtures.length > 0 || manualMeasurements.length > 0);
+  const totalHvacCount = miniSplitCount + wallAcCount + windowAcCount + heatPumpCount;
+  const isIncompletePlan = !hasClosedRooms && (
+    totalWallSegments > 0 ||
+    electricalFixtures.length > 0 ||
+    plumbingFixtures.length > 0 ||
+    totalHvacCount > 0 ||
+    manualMeasurements.length > 0
+  );
 
   // Flag trade opportunities automatically based on geometry & markers present
   const detectedTrades = [];
@@ -279,8 +359,15 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
     detectedTrades.push('trim-carpentry');
   }
   if (totalFloorAreaM2 > 0) detectedTrades.push('flooring');
-  if (outletCount > 0 || switchCount > 0 || panelCount > 0) detectedTrades.push('electrical');
-  if (sinkCount > 0 || toiletCount > 0 || shutoffCount > 0) detectedTrades.push('plumbing');
+  if (outletCount > 0 || switchCount > 0 || panelCount > 0 || disposalCount > 0 || miniSplitCount > 0 || heatPumpCount > 0) {
+    detectedTrades.push('electrical');
+  }
+  if (sinkCount > 0 || showerCount > 0 || toiletCount > 0 || shutoffCount > 0) {
+    detectedTrades.push('plumbing');
+  }
+  if (totalHvacCount > 0) {
+    detectedTrades.push('hvac');
+  }
 
   return {
     schema: 'tuskfish-takeoff-v1',
@@ -307,9 +394,16 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
         outlets: outletCount,
         switches: switchCount,
         panels: panelCount,
+        panelPhotos: panelPhotoCount,
         sinks: sinkCount,
+        disposals: disposalCount,
+        showers: showerCount,
         toilets: toiletCount,
         shutoffs: shutoffCount,
+        miniSplits: miniSplitCount,
+        wallAcs: wallAcCount,
+        windowAcs: windowAcCount,
+        heatPumps: heatPumpCount,
       },
     },
     trades: {
@@ -338,15 +432,29 @@ export function buildTuskFishTakeoff({ projectName = 'Floor Plan', floors = [], 
         outletCount,
         switchCount,
         panelCount,
+        panelPhotoCount,
+        disposalPowerCount: disposalCount,
         panels: electricalPanels,
         fixtures: electricalFixtures,
       },
       plumbing: {
         sinkCount,
+        disposalCount,
+        showerCount,
         toiletCount,
         shutoffCount,
         shutoffs: plumbingShutoffs,
         fixtures: plumbingFixtures,
+      },
+      hvac: {
+        miniSplitCount,
+        wallAcCount,
+        windowAcCount,
+        heatPumpCount,
+        totalUnitCount: totalHvacCount,
+        placementBreakdown: { ...hvacPlacementCounts },
+        outdoorUnits: hvacOutdoorUnits,
+        indoorUnits: hvacIndoorUnits,
       },
     },
     annotations: {

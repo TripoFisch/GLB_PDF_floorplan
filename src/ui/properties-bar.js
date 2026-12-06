@@ -3,8 +3,38 @@
  */
 import { $ } from '../state/app-state.js';
 import { formatDistance, parseLengthInputMeters } from '../utils/units.js';
-import { MEP_SYMBOL_KINDS, getSymbolMeta } from '../utils/symbol-geometry.js';
+import { MEP_SYMBOL_KINDS, HVAC_PLACEMENT_OPTIONS, getSymbolMeta } from '../utils/symbol-geometry.js';
 import { showError } from './modals.js';
+
+const PHOTO_ELIGIBLE_KINDS = new Set(['panel', 'shutoff', 'heat_pump', 'mini_split', 'wall_ac', 'window_ac']);
+
+function compressPhotoFileToDataUrl(file, maxDim = 900, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupt image file.'));
+      img.onload = () => {
+        const w = img.naturalWidth || img.width || 1;
+        const h = img.naturalHeight || img.height || 1;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export function renderPropertiesBar(summary, { units, ensureEditor }) {
   const bar = $('#editor-properties-bar');
@@ -105,7 +135,19 @@ export function renderPropertiesBar(summary, { units, ensureEditor }) {
           ? 'e.g. GFCI 20A'
           : symKind === 'shutoff'
             ? 'e.g. Main Valve'
-            : 'Optional note...';
+            : symKind === 'sink'
+              ? 'e.g. Kitchen Sink'
+              : symKind === 'shower'
+                ? 'e.g. Walk-In 36×48'
+                : symKind === 'mini_split'
+                  ? 'e.g. 12k BTU Head'
+                  : symKind === 'wall_ac'
+                    ? 'e.g. 10k BTU Wall AC'
+                    : symKind === 'window_ac'
+                      ? 'e.g. 8k BTU Window'
+                      : symKind === 'heat_pump'
+                        ? 'e.g. 24k BTU Outdoor'
+                        : 'Optional note...';
 
       const saveNote = () => {
         ensureEditor().updateSelectedSymbol({ note: noteInput.value });
@@ -123,6 +165,92 @@ export function renderPropertiesBar(summary, { units, ensureEditor }) {
       saveBtn.textContent = 'Save';
       saveBtn.addEventListener('click', saveNote);
 
+      bar.append(badge, noteLabel, noteInput, saveBtn);
+
+      if (symKind === 'sink') {
+        const disposalWrap = document.createElement('label');
+        disposalWrap.className = 'prop-checkbox';
+        disposalWrap.title = 'Include InSinkErator / garbage disposal on this sink (shows GD on drawing)';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = Boolean(summary.hasDisposal);
+        cb.addEventListener('change', () => {
+          ensureEditor().updateSelectedSymbol({ hasDisposal: cb.checked });
+        });
+        const span = document.createElement('span');
+        span.textContent = 'Garbage Disposal (InSinkErator)';
+        disposalWrap.append(cb, span);
+        bar.appendChild(disposalWrap);
+      }
+
+      if (symKind === 'heat_pump') {
+        const placeLabel = document.createElement('span');
+        placeLabel.textContent = 'Mount:';
+        const placeSelect = document.createElement('select');
+        placeSelect.className = 'form-select prop-select';
+        placeSelect.title = 'Where the outdoor heat pump / split condenser is placed';
+        for (const opt of HVAC_PLACEMENT_OPTIONS) {
+          const o = document.createElement('option');
+          o.value = opt.value;
+          o.textContent = opt.label;
+          if ((summary.placement || 'ground') === opt.value) o.selected = true;
+          placeSelect.appendChild(o);
+        }
+        placeSelect.addEventListener('change', () => {
+          ensureEditor().updateSelectedSymbol({ placement: placeSelect.value });
+        });
+        bar.append(placeLabel, placeSelect);
+      }
+
+      if (PHOTO_ELIGIBLE_KINDS.has(symKind)) {
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = 'image/*';
+        fileInput.hidden = true;
+        fileInput.addEventListener('change', async () => {
+          const file = fileInput.files?.[0];
+          if (!file) return;
+          try {
+            const dataUrl = await compressPhotoFileToDataUrl(file);
+            ensureEditor().updateSelectedSymbol({ photoDataUrl: dataUrl });
+          } catch (err) {
+            showError('Photo Upload Failed', err?.message || 'Could not load image file.');
+          } finally {
+            fileInput.value = '';
+          }
+        });
+
+        const photoBtn = document.createElement('button');
+        photoBtn.type = 'button';
+        photoBtn.className = 'btn btn-secondary btn-xs';
+        photoBtn.title = symKind === 'panel'
+          ? 'Attach a photo of the inside of the fuse box / breaker panel (appears on blueprint drawing)'
+          : 'Attach a reference photo (appears as a callout on the blueprint drawing)';
+        photoBtn.textContent = summary.photoDataUrl
+          ? 'Change Photo'
+          : (symKind === 'panel' ? 'Attach Panel Photo' : 'Attach Photo');
+        photoBtn.addEventListener('click', () => fileInput.click());
+
+        bar.append(fileInput, photoBtn);
+
+        if (summary.photoDataUrl) {
+          const thumb = document.createElement('img');
+          thumb.src = summary.photoDataUrl;
+          thumb.alt = `${meta.label} photo preview`;
+          thumb.className = 'prop-photo-thumb';
+          thumb.title = 'Attached photo (included on blueprint preview & PDF)';
+
+          const rmBtn = document.createElement('button');
+          rmBtn.type = 'button';
+          rmBtn.className = 'btn btn-secondary btn-xs';
+          rmBtn.textContent = 'Remove Photo';
+          rmBtn.addEventListener('click', () => {
+            ensureEditor().updateSelectedSymbol({ photoDataUrl: '' });
+          });
+          bar.append(thumb, rmBtn);
+        }
+      }
+
       const flipBtn = document.createElement('button');
       flipBtn.type = 'button';
       flipBtn.className = 'btn btn-secondary btn-xs';
@@ -135,7 +263,7 @@ export function renderPropertiesBar(summary, { units, ensureEditor }) {
       delBtn.textContent = 'Delete';
       delBtn.addEventListener('click', () => ensureEditor().deleteSelectedItem());
 
-      bar.append(badge, noteLabel, noteInput, saveBtn, flipBtn, delBtn);
+      bar.append(flipBtn, delBtn);
       return;
     }
 

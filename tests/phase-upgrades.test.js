@@ -11,7 +11,7 @@ import {
   parseLengthInputMeters,
 } from '../src/utils/geometry.js';
 import { computeSymbolGeometry } from '../src/utils/symbol-geometry.js';
-import { extractMultiSliceCrossSection } from '../src/cross-section.js';
+import { extractMultiSliceCrossSection, detectWallMountedACUnits } from '../src/cross-section.js';
 import { detectRooms, resolveRoomLabels } from '../src/room-detector.js';
 import { PlanDocument } from '../src/editor/plan-document.js';
 import { buildDXF, buildSVG } from '../src/vector-exporter.js';
@@ -331,5 +331,169 @@ describe('Phase 1–3 Optimizations, Refactored Seams & TuskFish Hooks', () => {
     const { crossSection } = await client.slice(modelData, 1.5, '+y', { simplifyEpsilon: 0.02 });
     expect(crossSection.segments).toHaveLength(1);
     client.dispose();
+  });
+
+  it('supports InSinkErator garbage disposal on sink, shower/tub symbol, and breaker panel photo callout across exports & hooks', () => {
+    // Valid 1x1 PNG data URL so jsPDF.addImage parses headers cleanly in Node tests
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+    const walls = [
+      [[0, 0], [5, 0]],
+      [[5, 0], [5, 4]],
+      [[5, 4], [0, 4]],
+      [[0, 4], [0, 0]],
+    ];
+    const symbols = [
+      { id: 's_sink', kind: 'sink', pos: [2.0, 0], angle: 0, width: 0.65, swing: 1, note: 'Kitchen', hasDisposal: true },
+      { id: 's_shower', kind: 'shower', pos: [4.0, 2.0], angle: Math.PI / 2, width: 0.95, length: 1.4, swing: 1, note: 'Walk-In' },
+      { id: 's_shutoff', kind: 'shutoff', pos: [0.5, 0], angle: 0, width: 0.34, swing: 1, note: 'Main Valve' },
+      { id: 's_panel', kind: 'panel', pos: [0, 2.0], angle: Math.PI / 2, width: 0.55, swing: 1, note: '200A Box', photoDataUrl: tinyPng },
+    ];
+
+    const sinkGeom = computeSymbolGeometry(symbols[0]);
+    expect(sinkGeom.hasDisposal).toBe(true);
+    expect(sinkGeom.label).toBe('Kitchen (GD)');
+
+    const showerGeom = computeSymbolGeometry(symbols[1]);
+    expect(showerGeom.lines).toHaveLength(2);
+    expect(showerGeom.circles).toHaveLength(1);
+    expect(showerGeom.length).toBe(1.4);
+
+    // JSON round-trip preserves hasDisposal, shower length, and panel photoDataUrl
+    const exported = buildPlanData({ projectName: 'Plumbing & Panel Test', walls, symbols });
+    const parsed = parsePlanData(JSON.stringify(exported));
+    const pSyms = parsed.floors[0].symbols;
+    expect(pSyms.find((s) => s.kind === 'sink')?.hasDisposal).toBe(true);
+    expect(pSyms.find((s) => s.kind === 'shower')?.length).toBeCloseTo(1.4, 2);
+    expect(pSyms.find((s) => s.kind === 'panel')?.photoDataUrl).toBe(tinyPng);
+
+    // SVG & DXF include GD badge and PLUMBING layer
+    const floor = parsed.floors[0];
+    const svg = buildSVG({ projectName: 'Test', floor });
+    expect(svg).toContain('Kitchen (GD)');
+    expect(svg).toContain('Walk-In');
+
+    const dxf = buildDXF({ floor });
+    expect(dxf).toContain('PLUMBING');
+    expect(dxf).toContain('Kitchen (GD)');
+
+    // PDF export embeds framed breaker panel photo callout without throwing
+    const { doc } = exportPDF({ projectName: 'Test', floors: [floor], includeRoomSchedule: true });
+    expect(doc.getNumberOfPages()).toBe(1);
+
+    // Silent takeoff captures disposal count, shower count, panel photo, and flags electrical even with only a disposal sink
+    const takeoff = buildTuskFishTakeoff({ projectName: 'Test', floors: [floor] });
+    expect(takeoff.totals.utilities.disposals).toBe(1);
+    expect(takeoff.totals.utilities.showers).toBe(1);
+    expect(takeoff.totals.utilities.panelPhotos).toBe(1);
+    expect(takeoff.trades.plumbing.disposalCount).toBe(1);
+    expect(takeoff.trades.plumbing.showerCount).toBe(1);
+    expect(takeoff.trades.electrical.panelPhotoCount).toBe(1);
+    expect(takeoff.trades.electrical.panels[0].hasPhoto).toBe(true);
+    expect(takeoff.trades.plumbing.fixtures.find((f) => f.kind === 'shower')?.nearestShutoffRun).not.toBeNull();
+
+    // Disposal alone triggers electrical trade opportunity even when no panels/outlets exist
+    const disposalOnlyTakeoff = buildTuskFishTakeoff({
+      projectName: 'Kitchen Only',
+      floors: [{ name: 'Floor 1', walls: [[[0, 0], [3, 0]]], symbols: [symbols[0]] }],
+    });
+    expect(disposalOnlyTakeoff.detectedTrades).toContain('electrical');
+    expect(disposalOnlyTakeoff.detectedTrades).toContain('plumbing');
+  });
+
+  it('supports Mini-Split, In-Wall, Window AC, and Heat Pump placements (ground / wall / crawlspace) across exports & hooks', () => {
+    const walls = [
+      [[0, 0], [6, 0]],
+      [[6, 0], [6, 4]],
+      [[6, 4], [0, 4]],
+      [[0, 4], [0, 0]],
+    ];
+    const symbols = [
+      { id: 'h_ms', kind: 'mini_split', pos: [2.0, 0], angle: 0, width: 0.85, swing: 1, note: '12k Head' },
+      { id: 'h_wac', kind: 'wall_ac', pos: [6, 2.0], angle: Math.PI / 2, width: 0.66, swing: 1 },
+      { id: 'h_win', kind: 'window_ac', pos: [3.0, 4.0], angle: 0, width: 0.58, swing: -1 },
+      { id: 'h_hp1', kind: 'heat_pump', pos: [2.0, 0], angle: 0, width: 0.9, swing: -1, placement: 'ground', note: 'Main HP' },
+      { id: 'h_hp2', kind: 'heat_pump', pos: [5.0, 0], angle: 0, width: 0.9, swing: -1, placement: 'wall_bracket' },
+      { id: 'h_hp3', kind: 'heat_pump', pos: [1.0, 2.0], angle: 0, width: 0.9, swing: 1, placement: 'crawlspace' },
+      { id: 'e_pnl', kind: 'panel', pos: [0, 1.0], angle: Math.PI / 2, width: 0.55, swing: 1, note: '200A' },
+    ];
+
+    expect(computeSymbolGeometry(symbols[0]).label).toBe('12k Head');
+    expect(computeSymbolGeometry(symbols[1]).label).toBe('AC');
+    expect(computeSymbolGeometry(symbols[2]).label).toBe('WAC');
+    expect(computeSymbolGeometry(symbols[3]).label).toBe('Main HP (GND)');
+    expect(computeSymbolGeometry(symbols[4]).label).toBe('HP (WALL)');
+    expect(computeSymbolGeometry(symbols[5]).label).toBe('HP (CRAWL)');
+
+    // JSON round-trip preserves heat_pump placement options
+    const exported = buildPlanData({ projectName: 'HVAC Plan', walls, symbols });
+    const parsed = parsePlanData(JSON.stringify(exported));
+    const floor = parsed.floors[0];
+    expect(floor.symbols.find((s) => s.id === 'h_hp1')?.placement).toBe('ground');
+    expect(floor.symbols.find((s) => s.id === 'h_hp2')?.placement).toBe('wall_bracket');
+    expect(floor.symbols.find((s) => s.id === 'h_hp3')?.placement).toBe('crawlspace');
+
+    // DXF emits dedicated HVAC layer with AC labels
+    const dxf = buildDXF({ floor });
+    expect(dxf).toContain('HVAC');
+    expect(dxf).toContain('Main HP (GND)');
+    expect(dxf).toContain('HP (WALL)');
+    expect(dxf).toContain('HP (CRAWL)');
+
+    // Silent takeoff summarizes HVAC counts, placements, line-set run, and electrical power run
+    const takeoff = buildTuskFishTakeoff({ projectName: 'HVAC Plan', floors: [floor] });
+    expect(takeoff.detectedTrades).toContain('hvac');
+    expect(takeoff.detectedTrades).toContain('electrical');
+    expect(takeoff.trades.hvac.miniSplitCount).toBe(1);
+    expect(takeoff.trades.hvac.wallAcCount).toBe(1);
+    expect(takeoff.trades.hvac.windowAcCount).toBe(1);
+    expect(takeoff.trades.hvac.heatPumpCount).toBe(3);
+    expect(takeoff.trades.hvac.placementBreakdown).toEqual({ ground: 1, wall_bracket: 1, crawlspace: 1 });
+    const msEntry = takeoff.trades.hvac.indoorUnits.find((u) => u.kind === 'mini_split');
+    expect(msEntry.nearestOutdoorUnitRun).not.toBeNull();
+    expect(msEntry.nearestPanelRun).not.toBeNull();
+    expect(takeoff.trades.hvac.outdoorUnits[0].nearestPanelRun).not.toBeNull();
+  });
+
+  it('auto-detects wall-mounted mini-split, in-wall AC, and window AC protrusions from 3D meshes while ignoring full-height columns', () => {
+    // Helper to build a closed vertical 4-wall box mesh in +y up space (u = z, v = x in extractCrossSection for +y)
+    // Wait: for upAxis '+y', axisIndex=1, uIndex=2 (z), vIndex=0 (x) -> 2D point is [z, x]
+    const makeBoxMesh = (uMin, uMax, vMin, vMax, yMin, yMax) => {
+      // 4 vertical quads (front/back along v, left/right along u)
+      const verts = [];
+      const indices = [];
+      const addQuad = (a, b, c, d) => {
+        const base = verts.length / 3;
+        // [x=v, y=y, z=u]
+        verts.push(a[1], a[2], a[0], b[1], b[2], b[0], c[1], c[2], c[0], d[1], d[2], d[0]);
+        indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      };
+      addQuad([uMin, vMin, yMin], [uMax, vMin, yMin], [uMax, vMin, yMax], [uMin, vMin, yMax]);
+      addQuad([uMin, vMax, yMin], [uMax, vMax, yMin], [uMax, vMax, yMax], [uMin, vMax, yMax]);
+      addQuad([uMin, vMin, yMin], [uMin, vMax, yMin], [uMin, vMax, yMax], [uMin, vMin, yMax]);
+      addQuad([uMax, vMin, yMin], [uMax, vMax, yMin], [uMax, vMax, yMax], [uMax, vMin, yMax]);
+      return { positions: new Float32Array(verts), indices: new Uint32Array(indices) };
+    };
+
+    // Main wall runs along u in [0, 8], v = 0
+    const walls = [[[0, 0], [8, 0]]];
+    const meshes = [
+      // High-wall mini-split box (u in [1.0, 1.9], protrudes to v = 0.24, y in [1.85, 2.3])
+      makeBoxMesh(1.0, 1.9, 0.0, 0.24, 1.85, 2.3),
+      // Mid-wall in-wall AC box (u in [3.5, 4.15], protrudes to v = 0.28, y in [0.65, 1.25])
+      makeBoxMesh(3.5, 4.15, 0.0, 0.28, 0.65, 1.25),
+      // Window-mounted AC box right on a window at u = 6.0 (u in [5.7, 6.3], v = 0.26, y in [0.7, 1.2])
+      makeBoxMesh(5.7, 6.3, 0.0, 0.26, 0.7, 1.2),
+      // Full-height structural pilaster/column (u in [7.0, 7.6], v = 0.25, y in [0.0, 2.7]) -> must NOT be detected!
+      makeBoxMesh(7.0, 7.6, 0.0, 0.25, 0.0, 2.7),
+    ];
+
+    const detected = detectWallMountedACUnits(meshes, 0, 2.74, walls, '+y', {
+      existingSymbols: [{ kind: 'window', pos: [6.0, 0], angle: 0, width: 1.0 }],
+    });
+
+    const kinds = detected.map((d) => d.kind).sort();
+    expect(kinds).toEqual(['mini_split', 'wall_ac', 'window_ac']);
+    expect(detected.every((d) => d.autoDetected === true)).toBe(true);
   });
 });

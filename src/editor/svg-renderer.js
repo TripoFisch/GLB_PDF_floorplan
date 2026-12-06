@@ -209,8 +209,16 @@ export class SvgRenderer {
     const tag = (el) => el.attr('data-type', isPreview ? null : 'symbol').attr('data-id', isPreview ? null : sym.id);
 
     if (MEP_SYMBOL_KINDS.has(geom.kind)) {
-      const strokeColor = geom.trade === 'electrical' ? '#f59e0b' : '#06b6d4';
-      const fillColor = geom.trade === 'electrical' ? 'rgba(245, 158, 11, 0.32)' : 'rgba(6, 182, 212, 0.28)';
+      const strokeColor = geom.trade === 'electrical'
+        ? '#f59e0b'
+        : geom.trade === 'hvac'
+          ? '#a855f7'
+          : '#06b6d4';
+      const fillColor = geom.trade === 'electrical'
+        ? 'rgba(245, 158, 11, 0.32)'
+        : geom.trade === 'hvac'
+          ? 'rgba(168, 85, 247, 0.28)'
+          : 'rgba(6, 182, 212, 0.28)';
 
       for (const poly of geom.polygons || []) {
         tag(g.append('polygon'))
@@ -234,7 +242,7 @@ export class SvgRenderer {
           .attr('fill', c.filled ? strokeColor : fillColor)
           .attr('stroke', strokeColor);
       }
-      const labelText = sym.note || geom.label;
+      const labelText = geom.label || sym.note;
       const labelAnchor = geom.labelPos || (sym.note ? geom.center : null);
       if (labelText && labelAnchor) {
         tag(g.append('text'))
@@ -244,6 +252,15 @@ export class SvgRenderer {
           .attr('font-size', Math.max(0.11, Math.min(0.22, geom.width * 0.42)))
           .attr('fill', strokeColor)
           .text(labelText);
+      }
+      if (sym.photoDataUrl && geom.center) {
+        tag(g.append('circle'))
+          .attr('class', 'symbol-photo-badge')
+          .attr('cx', geom.center[0] + Math.max(0.14, geom.width * 0.35))
+          .attr('cy', geom.center[1] - Math.max(0.14, geom.width * 0.35))
+          .attr('r', 0.08)
+          .attr('fill', '#10b981')
+          .attr('stroke', '#ffffff');
       }
       return g;
     }

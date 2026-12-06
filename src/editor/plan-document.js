@@ -273,9 +273,13 @@ export class PlanDocument {
         id: item.data.id,
         symbolKind: item.data.kind,
         width: item.data.width || getDefaultSymbolWidth(item.data.kind),
-        length: item.data.kind === 'stairs' ? (item.data.length || 2.8) : undefined,
+        length: item.data.kind === 'stairs' ? (item.data.length || 2.8) : (item.data.kind === 'shower' ? (item.data.length || item.data.width || 0.95) : undefined),
         swing: item.data.swing === -1 ? -1 : 1,
         note: item.data.note || '',
+        hasDisposal: Boolean(item.data.hasDisposal),
+        placement: item.data.placement || (item.data.kind === 'heat_pump' ? 'ground' : ''),
+        photoDataUrl: item.data.photoDataUrl || '',
+        autoDetected: Boolean(item.data.autoDetected),
       };
     }
     if (item.type === 'measurement' && item.data) {

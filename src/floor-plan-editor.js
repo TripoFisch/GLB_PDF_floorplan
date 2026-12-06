@@ -14,7 +14,7 @@ import {
   pointInBox,
   segmentIntersectsBox,
 } from './utils/geometry.js';
-import { ALLOWED_SYMBOL_KINDS, MEP_SYMBOL_KINDS, getDefaultSymbolWidth, getSymbolMeta } from './utils/symbol-geometry.js';
+import { ALLOWED_SYMBOL_KINDS, MEP_SYMBOL_KINDS, ALLOWED_HVAC_PLACEMENTS, getDefaultSymbolWidth, getSymbolMeta } from './utils/symbol-geometry.js';
 import { isTypingInInput } from './ui/shortcuts-overlay.js';
 import { PlanDocument } from './editor/plan-document.js';
 import { SvgRenderer } from './editor/svg-renderer.js';
@@ -311,16 +311,19 @@ export class FloorPlanEditor {
     const symId = this.doc.selectedItem.data.id;
     const sym = this.doc.selectedItem.data;
     const hasW = updates.width !== undefined;
-    const hasL = updates.length !== undefined && sym.kind === 'stairs';
+    const hasL = updates.length !== undefined && (sym.kind === 'stairs' || sym.kind === 'shower');
     const hasNote = updates.note !== undefined;
-    if (!hasW && !hasL && !hasNote) return false;
+    const hasDisposalUpdate = updates.hasDisposal !== undefined && sym.kind === 'sink';
+    const hasPlacementUpdate = updates.placement !== undefined && sym.kind === 'heat_pump';
+    const hasPhotoUpdate = updates.photoDataUrl !== undefined;
+    if (!hasW && !hasL && !hasNote && !hasDisposalUpdate && !hasPlacementUpdate && !hasPhotoUpdate) return false;
 
     const isMep = MEP_SYMBOL_KINDS.has(sym.kind);
     const minW = isMep ? 0.15 : 0.3;
     const width = hasW ? Number(updates.width) : sym.width;
     const length = hasL ? Number(updates.length) : sym.length;
     if (hasW && !(width >= minW && width <= 5.0)) return false;
-    if (hasL && !(length >= 0.6 && length <= 12.0)) return false;
+    if (hasL && !(length >= 0.5 && length <= 12.0)) return false;
 
     this.doc.pushUndo({ symbols: true });
     const liveSym = this.doc.symbols.find((s) => s.id === symId);
@@ -332,11 +335,63 @@ export class FloorPlanEditor {
       if (trimmed) liveSym.note = trimmed;
       else delete liveSym.note;
     }
+    if (hasDisposalUpdate) {
+      if (updates.hasDisposal) liveSym.hasDisposal = true;
+      else delete liveSym.hasDisposal;
+    }
+    if (hasPlacementUpdate) {
+      liveSym.placement = ALLOWED_HVAC_PLACEMENTS.has(updates.placement) ? updates.placement : 'ground';
+    }
+    if (hasPhotoUpdate) {
+      if (typeof updates.photoDataUrl === 'string' && updates.photoDataUrl.startsWith('data:image/')) {
+        liveSym.photoDataUrl = updates.photoDataUrl;
+      } else {
+        delete liveSym.photoDataUrl;
+      }
+    }
     this._setSingleSelection({ type: 'symbol', data: liveSym });
     this.render({ symbols: true });
     this._emitHistory();
     this._emitMutated();
     return true;
+  }
+
+  /**
+   * Appends auto-detected symbols (e.g. Mini-Split / In-Wall / Window AC units)
+   * without duplicating symbols already placed near the same point. Undoable.
+   * @param {Array<Object>} candidates
+   * @returns {number} Count of newly added symbols
+   */
+  addDetectedSymbols(candidates) {
+    if (!Array.isArray(candidates) || candidates.length === 0) return 0;
+    const toAdd = [];
+    for (const c of candidates) {
+      if (!c || !ALLOWED_SYMBOL_KINDS.has(c.kind) || !Array.isArray(c.pos)) continue;
+      const alreadyExists = this.doc.symbols.some(
+        (s) => s.kind === c.kind && Math.hypot(s.pos[0] - c.pos[0], s.pos[1] - c.pos[1]) < 0.4
+      );
+      if (alreadyExists) continue;
+      toAdd.push({
+        id: c.id || `s_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: c.kind,
+        pos: [c.pos[0], c.pos[1]],
+        angle: Number(c.angle) || 0,
+        width: Number(c.width) || getDefaultSymbolWidth(c.kind),
+        swing: c.swing === -1 ? -1 : 1,
+        autoDetected: true,
+        ...(c.note ? { note: String(c.note).trim() } : {}),
+        ...(c.kind === 'heat_pump' ? { placement: ALLOWED_HVAC_PLACEMENTS.has(c.placement) ? c.placement : 'ground' } : {}),
+      });
+    }
+    if (toAdd.length === 0) return 0;
+    this.doc.pushUndo({ symbols: true });
+    this.doc.layers.symbols = true;
+    this.doc.symbols.push(...toAdd);
+    this.doc.invalidateCache();
+    this.render({ symbols: true });
+    this._emitHistory();
+    this._emitMutated();
+    return toAdd.length;
   }
 
   /**
@@ -825,6 +880,7 @@ export class FloorPlanEditor {
           swing: 1,
         };
         if (this.currentTool === 'stairs') sym.length = 2.8;
+        if (this.currentTool === 'heat_pump') sym.placement = 'ground';
         this.doc.symbols.push(sym);
         this.doc.invalidateCache();
         this._setSingleSelection({ type: 'symbol', data: sym });

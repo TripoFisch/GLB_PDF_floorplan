@@ -359,3 +359,146 @@ export function extractMultiSliceCrossSection(meshes, floorHeight, upAxis, optio
     filteredCount: Math.max(0, primarySegs.length - kept.length),
   };
 }
+
+/**
+ * Automatically detects wall-mounted Mini-Split AC heads (high wall protrusions)
+ * and In-Wall / Window AC units (mid/sill-height wall protrusions) by comparing
+ * upper-wall and mid-wall 3D cross-sections against the primary wall layout.
+ *
+ * @param {Array<Object>} meshes
+ * @param {number} floorHeight
+ * @param {number} ceilingHeight
+ * @param {Array<[[number, number], [number, number]]>} walls
+ * @param {string} [upAxis='+y']
+ * @param {{ existingSymbols?: Array<Object> }} [options]
+ * @returns {Array<Object>} Detected HVAC symbols ready to add to the plan
+ */
+export function detectWallMountedACUnits(meshes, floorHeight, ceilingHeight, walls, upAxis = '+y', options = {}) {
+  if (!meshes || meshes.length === 0 || !walls || walls.length === 0) return [];
+
+  const span = Math.max(2.0, Math.abs((ceilingHeight ?? floorHeight + 2.74) - floorHeight) || 2.74);
+  const sign = upAxis.startsWith('-') ? -1 : 1;
+  const highHeight = floorHeight + sign * Math.min(2.15, Math.max(1.75, span * 0.78));
+  const midHeight = floorHeight + sign * Math.min(1.05, Math.max(0.75, span * 0.36));
+
+  const highSegs = extractCrossSection(meshes, highHeight, upAxis, { simplifyEpsilon: 0.025 }).segments;
+  const midSegs = extractCrossSection(meshes, midHeight, upAxis, { simplifyEpsilon: 0.025 }).segments;
+  if (highSegs.length === 0 && midSegs.length === 0) return [];
+
+  const windows = (options.existingSymbols || []).filter((s) => s && s.kind === 'window' && Array.isArray(s.pos));
+
+  const collectWallProtrusions = (sourceSegs, oppositeSegs, { minW, maxW, minD, maxD }) => {
+    const hits = [];
+    for (let wi = 0; wi < walls.length; wi++) {
+      const [wa, wb] = walls[wi];
+      const wdx = wb[0] - wa[0];
+      const wdy = wb[1] - wa[1];
+      const wLen = Math.hypot(wdx, wdy);
+      if (wLen < 0.75) continue;
+
+      const ux = wdx / wLen;
+      const uy = wdy / wLen;
+      const nx = -uy;
+      const ny = ux;
+      const wallAngle = Math.atan2(wdy, wdx);
+
+      const hasOppositeAt = (uMid, signedD) => {
+        for (let oi = 0; oi < oppositeSegs.length; oi++) {
+          const [oa, ob] = oppositeSegs[oi];
+          const omx = (oa[0] + ob[0]) * 0.5 - wa[0];
+          const omy = (oa[1] + ob[1]) * 0.5 - wa[1];
+          const ou = omx * ux + omy * uy;
+          const od = omx * nx + omy * ny;
+          if (Math.abs(ou - uMid) < 0.32 && Math.sign(od) === Math.sign(signedD) && Math.abs(od - signedD) < 0.14) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      for (let si = 0; si < sourceSegs.length; si++) {
+        const [sa, sb] = sourceSegs[si];
+        const sdx = sb[0] - sa[0];
+        const sdy = sb[1] - sa[1];
+        const sLen = Math.hypot(sdx, sdy);
+        if (sLen < minW || sLen > maxW) continue;
+
+        // Must be roughly parallel to host wall (within ~15°)
+        const dotParallel = Math.abs((sdx / sLen) * ux + (sdy / sLen) * uy);
+        if (dotParallel < 0.96) continue;
+
+        const rxa = sa[0] - wa[0];
+        const rya = sa[1] - wa[1];
+        const rxb = sb[0] - wa[0];
+        const ryb = sb[1] - wa[1];
+        const ua = rxa * ux + rya * uy;
+        const ub = rxb * ux + ryb * uy;
+        const da = rxa * nx + rya * ny;
+        const db = rxb * nx + ryb * ny;
+
+        const uMin = Math.min(ua, ub);
+        const uMax = Math.max(ua, ub);
+        if (uMin < -0.15 || uMax > wLen + 0.15) continue;
+
+        const dAvg = (da + db) * 0.5;
+        const absD = Math.abs(dAvg);
+        if (absD < minD || absD > maxD) continue;
+        if (Math.abs(da - db) > 0.12) continue;
+
+        const uMid = (ua + ub) * 0.5;
+        // Skip full-height architectural bumps present at both heights
+        if (hasOppositeAt(uMid, dAvg)) continue;
+
+        const pos = [wa[0] + ux * uMid, wa[1] + uy * uMid];
+        const swing = dAvg >= 0 ? 1 : -1;
+        hits.push({ pos, angle: wallAngle, width: Math.round(sLen * 100) / 100, swing });
+      }
+    }
+    return hits;
+  };
+
+  const detected = [];
+  const pushUnique = (cand) => {
+    const dup = detected.some(
+      (d) => Math.hypot(d.pos[0] - cand.pos[0], d.pos[1] - cand.pos[1]) < 0.45
+    );
+    if (!dup) detected.push(cand);
+  };
+
+  // 1. High-wall protrusions -> Mini-Split Indoor Head
+  const miniSplits = collectWallProtrusions(highSegs, midSegs, {
+    minW: 0.55, maxW: 1.35, minD: 0.14, maxD: 0.42,
+  });
+  for (const h of miniSplits) {
+    pushUnique({
+      kind: 'mini_split',
+      pos: h.pos,
+      angle: h.angle,
+      width: Math.max(0.65, Math.min(1.25, h.width)),
+      swing: h.swing,
+      autoDetected: true,
+      note: 'Mini-Split (Auto)',
+    });
+  }
+
+  // 2. Mid/sill-height protrusions -> Window AC (if on a window) or In-Wall AC
+  const wallOrWindowACs = collectWallProtrusions(midSegs, highSegs, {
+    minW: 0.42, maxW: 0.88, minD: 0.15, maxD: 0.48,
+  });
+  for (const h of wallOrWindowACs) {
+    const nearWindow = windows.some(
+      (w) => Math.hypot(w.pos[0] - h.pos[0], w.pos[1] - h.pos[1]) < 0.45
+    );
+    pushUnique({
+      kind: nearWindow ? 'window_ac' : 'wall_ac',
+      pos: h.pos,
+      angle: h.angle,
+      width: Math.max(0.48, Math.min(0.85, h.width)),
+      swing: h.swing,
+      autoDetected: true,
+      note: nearWindow ? 'Window AC (Auto)' : 'In-Wall AC (Auto)',
+    });
+  }
+
+  return detected;
+}
