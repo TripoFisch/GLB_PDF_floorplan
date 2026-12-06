@@ -105,12 +105,12 @@ const GUIDE_SECTIONS = [
     body: 'Verify the green Up arrow in the 3D viewport and inspect the translucent detected floor slice planes. Override any of the 6 axes (±X, ±Y, ±Z) before extracting.',
   },
   {
-    title: '3. Precision CAD Editing, Layers & Scale',
-    body: 'Draw continuous wall chains (D; right-click or Esc to finish) with magnetic snapping (Alt to bypass). Select a wall to drag its endpoint handles or type an exact length in the bottom Properties Bar. Auto-sliced Scan Walls stay separate from Drafted Walls (toggle via Layers ▾), so Slice Offset scrubbing never erases hand-drawn walls. Use Doors (Shift+D), Windows (W), Archways (A), Stairs (S), Auto-Straighten (Shift+R), and Calibrate Scale (C).',
+    title: '3. Precision CAD Editing, Utilities & HVAC',
+    body: 'Draw continuous wall chains (D; right-click or Esc to finish) with magnetic snapping (Alt to bypass). Select a wall to drag endpoint handles or type an exact length in the bottom Properties Bar. Auto-sliced Scan Walls stay separate from Drafted Walls (Layers ▾), and Filter Furniture strips tables/sofas using multi-slice consensus. Place Doors (Shift+D), Windows (W), Archways (A), Stairs (S), plus Electrical (outlets, switches, breaker panels with inside-panel photo callouts), Plumbing (sinks with InSinkErator disposal option, showers/tubs, toilets, water shutoffs), and HVAC (mini-split, in-wall, window AC, outdoor heat pumps by ground/wall/crawlspace, and 3D Auto-Detect AC) via Utilities ▾.',
   },
   {
-    title: '4. Client-Ready Multi-Format Export',
-    body: 'Choose Landscape or Portrait sheets, US Imperial (1/4" = 1\'-0") or Metric scales, North arrow angle, Room Schedule table, and custom Title Block metadata. Export as Vector PDF, High-DPI PNG, Layered SVG, AutoCAD R12 DXF, or JSON.',
+    title: '4. Client-Ready Blueprints & Multi-Format Export',
+    body: 'Choose A4–ARCH D sheets in Landscape or Portrait, US Imperial (1/4" = 1\'-0") or Metric scales, North arrow angle, Room Schedule table, custom title-block logo, and framed breaker-panel / utility photo callouts. Export as Vector PDF, High-DPI PNG, Layered SVG, AutoCAD R12 DXF (with dedicated architectural, ELECTRICAL, PLUMBING, and HVAC layers), or lossless JSON.',
   },
 ];
 
